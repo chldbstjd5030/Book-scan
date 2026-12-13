@@ -44,7 +44,7 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:#25272c;bor
 <section id="home" class="screen on">
  <div class="wrap">
   <h1>책 자동 스캔</h1>
-  <p style="margin:0;color:var(--mute);font-size:13px">버전 1213-1600</p>
+  <p style="margin:0;color:var(--mute);font-size:13px">버전 1213-1730</p>
   <p class="sub">책을 펼쳐 비추고 책장만 넘기세요. 넘길 때마다 알아서 찍고, 왼쪽·오른쪽 페이지를 나눠 평평하게 펴 줍니다.</p>
   <div class="hero">
    <svg viewBox="0 0 400 210" aria-hidden="true">
@@ -156,6 +156,9 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:#25272c;bor
   <h2>촬영 설정</h2>
   <div class="field"><label>안정된 뒤 촬영까지 기다리는 시간</label>
    <div class="seg" id="segStable"><button data-v="500">빠르게 0.5초</button><button data-v="800">보통 0.8초</button><button data-v="1200">신중 1.2초</button></div></div>
+  <div class="field"><label>스캔 대상</label>
+   <div class="seg" id="segTarget"><button data-v="auto">자동 인식</button><button data-v="LR">펼친 책</button><button data-v="TB">위아래로 넘기는 책</button><button data-v="single">한 장씩</button></div>
+   <p style="margin:6px 0 0;color:var(--mute);font-size:13px">자동 인식: 기울어지거나 옆으로 누운 것도 글자 방향을 보고 바로 세웁니다. 결과가 이상하면 직접 골라 주세요. 위아래로 넘기는 책 = 스프링 연습장·달력처럼 위쪽에 묶인 것 / 한 장씩 = 낱장 인쇄물·가로 인쇄물.</p></div>
   <div class="field"><label>보정 방식</label>
    <div class="seg" id="segMode"><button data-v="doc">자연스러운 문서 (기본)</button><button data-v="color">원본 컬러</button><button data-v="gray">흑백</button></div>
    <p style="margin:6px 0 0;color:var(--mute);font-size:13px">자연스러운 문서: 종이는 하얗게, 글자는 진하게, 형광펜·볼펜·연필 색은 그대로 둡니다.</p></div>
@@ -192,6 +195,7 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:#25272c;bor
   <div class="acts">
    <button class="pri" id="btnPdf">PDF 저장</button>
    <button id="btnZip">결과 모음 저장(ZIP)</button>
+   <button id="btnPno">쪽번호 확인</button>
    <button id="btnClear">모두 지우기</button>
   </div>
   <div id="prog"></div>
@@ -246,9 +250,10 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:#25272c;bor
    0. 공통
    ===================================================================== */
 const $ = id => document.getElementById(id);
+const errMsg = e => { try { if (typeof e === 'number' && window.cv && cv.exceptionFromPtr) return 'OpenCV: ' + cv.exceptionFromPtr(e).msg; } catch (x) {} return (e && e.message) || String(e); };
 const CV_URL = 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js';
 const S = {                         // 설정
-  stableMs: 800, mode: 'doc', hand: true, photo: true, sound: true, rot: false, autoOrient: true
+  stableMs: 800, mode: 'doc', hand: true, photo: true, sound: true, rot: false, autoOrient: true, target: 'auto'
 };
 try { Object.assign(S, JSON.parse(localStorage.getItem('bookscan.settings') || '{}')); } catch (e) {}
 if (S.mode === 'sharp') S.mode = 'doc';   // 예전 설정값 호환
@@ -600,8 +605,8 @@ function flattenPage(src, det, R, E, sp, side) {
     const mx = t(new cv.Mat(outH, outW, cv.CV_32FC1)), my = t(new cv.Mat(outH, outW, cv.CV_32FC1));
     const X = mx.data32F, Y = my.data32F;
     // 위·아래·바깥 테두리는 인식된 경계보다 살짝 더(1.5%) 넓게 가져와 모서리 글자·쪽번호가 잘리지 않게 (바깥 배경은 나중에 지움)
-    // 책등 쪽만 그림자 띠를 조금 잘라냄
-    const pO = -0.012, pS = 0.982, v0 = -0.018, v1 = 1.018;
+    // 책등 쪽은 책등을 6% 넘어서까지 가져온 뒤(접힌 부분 글자가 잘리지 않게) trimGutter가 두 쪽 사이 빈 여백에서 자름
+    const pO = -0.03, pS = 1.06, v0 = -0.025, v1 = 1.025;   // 바깥 귀퉁이 쪽번호가 잘리지 않게 바깥·위아래는 넉넉히
     for (let j = 0; j < outW; j++) {
       const q = j / (outW - 1);
       // 왼쪽 페이지: 출력 왼쪽 = 바깥쪽 / 오른쪽 페이지: 출력 왼쪽 = 책등
@@ -629,8 +634,142 @@ function flattenPage(src, det, R, E, sp, side) {
     for (let k = 0; k < X.length; k += 97) { x0 = Math.min(x0, X[k]); x1 = Math.max(x1, X[k]); y0 = Math.min(y0, Y[k]); y1 = Math.max(y1, Y[k]); }
     const rx = clamp(Math.floor(x0), 0, src.cols - 2), ry = clamp(Math.floor(y0), 0, src.rows - 2);
     const crop = new cv.Rect(rx, ry, clamp(Math.ceil(x1) - rx, 1, src.cols - rx), clamp(Math.ceil(y1) - ry, 1, src.rows - ry));
-    return { img, mask, crop };
+    const nom = side === 'L' ? (1 - pO) / (pS - pO) : (pS - 1) / (pS - pO);   // 책등 위치(가로 비율)
+    return { img, mask, crop, nom };
   });
+}
+
+/* 책등 쪽 자르기: 이 쪽 글자와 맞은편 쪽 글자 사이의 '빈 세로 띠'를 찾아 그 가운데에서 자름
+   → 접힌 부분 가까이 있는 첫 글자가 잘리지 않고, 맞은편 쪽 글자도 섞이지 않음 */
+function trimGutter(F, side) {
+  const W0 = F.img.cols, H0 = F.img.rows;
+  const cut = withMats(t => {
+    const sc = Math.min(1, 700 / W0), g = t(new cv.Mat()), sm = t(new cv.Mat());
+    cv.cvtColor(F.img, g, cv.COLOR_RGBA2GRAY); cv.resize(g, sm, new cv.Size(Math.round(W0 * sc), Math.round(H0 * sc)), 0, 0, cv.INTER_AREA);
+    const W = sm.cols, H = sm.rows, ink = t(new cv.Mat());
+    cv.adaptiveThreshold(sm, ink, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, 21, 14);
+    const d = ink.data, prof = new Float32Array(W), ya = Math.round(H * 0.08), yb = Math.round(H * 0.92);
+    for (let y = ya; y < yb; y++) for (let x = 0; x < W; x++) if (d[y * W + x]) prof[x]++;
+    const sm3 = prof.map((v, x) => (prof[Math.max(0, x - 1)] + v + prof[Math.min(W - 1, x + 1)]) / 3 / (yb - ya));
+    const nomX = F.nom * W, win = Math.round(W * 0.16);
+    const lo = Math.max(0, Math.round(nomX - win)), hi = Math.min(W - 1, Math.round(nomX + win));
+    const runs = []; let st = -1;
+    for (let x = lo; x <= hi + 1; x++) { const blank = x <= hi && sm3[x] < 0.006; if (blank && st < 0) st = x; if (!blank && st >= 0) { if (x - st >= Math.max(3, W * 0.006)) runs.push([st, x - 1]); st = -1; } }
+    if (window.__dbg) console.log('DBG gutter', side, W, nomX.toFixed(0), JSON.stringify(runs));
+    if (!runs.length) return null;
+    const dist = r => nomX < r[0] ? r[0] - nomX : nomX > r[1] ? nomX - r[1] : 0;
+    runs.sort((a, b) => dist(a) - dist(b));
+    const r = runs[0]; return (r[0] + r[1]) / 2 / sc;
+  });
+  const cx = Math.round(cut != null ? cut : F.nom * W0);
+  const rect = side === 'L' ? new cv.Rect(0, 0, clamp(cx, Math.round(W0 * 0.6), W0), H0) : (k => new cv.Rect(k, 0, W0 - k, H0))(clamp(cx, 0, Math.round(W0 * 0.4)));
+  const ni = F.img.roi(rect).clone(), nm = F.mask.roi(rect).clone();
+  F.img.delete(); F.mask.delete(); F.img = ni; F.mask = nm; F.gutterCut = cut != null ? 'gap' : 'nominal';
+  return F;
+}
+
+
+/* =====================================================================
+   5-0. 스캔 대상 자동 판별 — 글자 방향(기울기·옆으로 누움)과 모양(좌우 두 쪽 / 위아래 두 쪽 / 한 장)
+   ① 글자 크기의 덩어리(글자 하나하나)를 찾고, 가장 가까운 이웃 글자 방향의 분포(docstrum)로 '글줄 방향'을 구함
+   ② 글줄이 수평이 되도록 돌린 좌표에서 글자 분포의 '가운데 빈 띠'를 찾아
+      세로 빈 띠 → 좌우 펼침면(책·스테이플러 책) / 가로 빈 띠 → 위아래 펼침면(위로 넘기는 스프링) / 없음 → 한 장
+   ③ 뒤집힘(180°): 줄의 시작(왼쪽)이 세로로 가지런하고 문단 끝 줄이 오른쪽에서 짧게 끝나는 성질로 판단
+   ===================================================================== */
+function analyzeLayout(src) {
+  return withMats(t => {
+    const sc = Math.min(1, 1400 / Math.max(src.cols, src.rows));
+    const g = t(new cv.Mat()), sm = t(new cv.Mat()); cv.cvtColor(src, g, cv.COLOR_RGBA2GRAY);
+    cv.resize(g, sm, new cv.Size(Math.round(src.cols * sc), Math.round(src.rows * sc)), 0, 0, cv.INTER_AREA);
+    const W = sm.cols, H = sm.rows, ink = t(new cv.Mat());
+    cv.adaptiveThreshold(sm, ink, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, 25, 14);
+    const lab = t(new cv.Mat()), st = t(new cv.Mat()), ce = t(new cv.Mat());
+    const n = cv.connectedComponentsWithStats(ink, lab, st, ce, 8, cv.CV_32S), S2 = st.data32S, C2 = ce.data64F;
+    // 글자 크기 추정: 너무 작거나(잡티) 큰(표 선·스프링·그림자) 덩어리를 빼고 '큰 변'의 중앙값
+    const cand = [];
+    for (let k = 1; k < n; k++) { const w = S2[k * 5 + 2], h = S2[k * 5 + 3], a = S2[k * 5 + 4]; const m = Math.max(w, h); if (m >= 4 && m <= 40 && a >= 6 && a <= 0.9 * w * h) cand.push(m); }
+    if (cand.length < 60) return null;
+    cand.sort((a, b) => a - b); const hm = cand[cand.length >> 1];
+    const P = [];
+    for (let k = 1; k < n; k++) { const w = S2[k * 5 + 2], h = S2[k * 5 + 3], m = Math.max(w, h); if (m >= 0.45 * hm && m <= 2.2 * hm && S2[k * 5 + 4] >= 6) P.push({ x: C2[k * 2], y: C2[k * 2 + 1], w, h }); }
+    if (P.length < 60) return null;
+    // ① 이웃 글자 방향 분포 (격자로 빠르게)
+    const cell = Math.max(8, hm * 2.5), gw = Math.ceil(W / cell) + 1, grid = new Map();
+    P.forEach((p, i) => { const key = ((p.y / cell) | 0) * gw + ((p.x / cell) | 0); if (!grid.has(key)) grid.set(key, []); grid.get(key).push(i); });
+    const nbr = new Int32Array(P.length).fill(-1);
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i], cx = (p.x / cell) | 0, cy = (p.y / cell) | 0; let bd = 1e9, bj = -1;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const L = grid.get((cy + dy) * gw + cx + dx); if (!L) continue; for (const j of L) { if (j === i) continue; const d = (P[j].x - p.x) ** 2 + (P[j].y - p.y) ** 2; if (d < bd) { bd = d; bj = j; } } }
+      if (bj >= 0 && bd <= (3 * hm) ** 2) nbr[i] = bj;
+    }
+    const angleOf = idx => {
+      const hist = new Float64Array(180);
+      for (const i of idx) { const j = nbr[i]; if (j < 0) continue; let a = Math.atan2(P[j].y - P[i].y, P[j].x - P[i].x) * 180 / Math.PI; a = ((Math.round(a) % 180) + 180) % 180; hist[a] += 1; }
+      let best = 0, bv = -1; for (let a = 0; a < 180; a++) { let v = 0; for (let d = -4; d <= 4; d++) v += hist[(a + d + 180) % 180] * (5 - Math.abs(d)); if (v > bv) { bv = v; best = a; } }
+      // 세부 조정: 돌린 좌표의 글자 중심 세로 분포가 가장 뾰족해지는 각도(±3°, 0.25° 간격)
+      const sharpAt = deg => { const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), bins = new Map(), bw = hm * 0.35; let sum = 0; for (const i of idx) { const p = P[i]; const y = (-p.x * s + p.y * c) / bw | 0; bins.set(y, (bins.get(y) || 0) + 1); } for (const v of bins.values()) sum += v * v; return sum; };
+      let ang = best, sv = -1; for (let d = -3; d <= 3; d += 0.25) { const a = best + d, v = sharpAt(a); if (v > sv) { sv = v; ang = a; } }
+      if (ang > 90) ang -= 180; return ang;   // 글줄 방향(도), -90~90 → 이만큼 반시계로 돌리면 글줄이 수평
+    };
+    let ang = angleOf(P.map((_, i) => i));
+    // 글자 덩어리 묶음(종이 한 장 단위): 가까운 글자끼리 이어 붙임
+    const par = Int32Array.from(P, (_, i) => i), fd = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+    const link = (hm * 2.6) ** 2;
+    for (let i = 0; i < P.length; i++) { const p = P[i], cx = (p.x / cell) | 0, cy = (p.y / cell) | 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const L = grid.get((cy + dy) * gw + cx + dx); if (!L) continue; for (const j of L) if (j > i && (P[j].x - p.x) ** 2 + (P[j].y - p.y) ** 2 <= link) { const a = fd(i), b = fd(j); if (a !== b) par[a] = b; } } }
+    const groups = new Map(); for (let i = 0; i < P.length; i++) { const r = fd(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); }
+    const clusters = [...groups.values()].filter(g => g.length >= Math.max(40, P.length * 0.1)).map(g => ({ n: g.length, angle: angleOf(g), pts: g.map(i => ({ x: P[i].x / sc, y: P[i].y / sc, w: P[i].w / sc, h: P[i].h / sc })) }));
+    // ② 돌린 좌표
+    const r = ang * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    const Q = P.map(p => ({ x: p.x * c + p.y * s, y: -p.x * s + p.y * c, w: p.w, h: p.h }));
+    const xs = Q.map(q => q.x).sort((a, b) => a - b), ys = Q.map(q => q.y).sort((a, b) => a - b);
+    const pc = (A, q) => A[Math.min(A.length - 1, Math.max(0, Math.round(q * (A.length - 1))))];
+    const X0 = pc(xs, 0.01), X1 = pc(xs, 0.99), Y0 = pc(ys, 0.01), Y1 = pc(ys, 0.99);
+    // 가운데(25~75%)에서 글자가 거의 없는 가장 넓은 띠 — 다른 축을 3등분해 띠마다 따로 찾음(책등이 살짝 기울어도 잡히게)
+    const gapBand = (QQ, key, A0, A1) => {
+      const span = A1 - A0, nb = 300, cnt = new Float32Array(nb);
+      for (const q of QQ) { const v = key === 'x' ? q.x : q.y, half = (key === 'x' ? q.w : q.h) / 2; const b0 = Math.floor((v - half - A0) / span * nb), b1 = Math.floor((v + half - A0) / span * nb); for (let b = Math.max(0, b0); b <= Math.min(nb - 1, b1); b++) cnt[b]++; }
+      const nz = Array.from(cnt).filter(v => v > 0).sort((a, b) => a - b), med = nz.length ? nz[nz.length >> 1] : 1;
+      const thr = Math.max(0.34, med * 0.05), sm = cnt.map((v, i) => (cnt[Math.max(0, i - 1)] + v + cnt[Math.min(nb - 1, i + 1)]) / 3);
+      const b0 = Math.round(nb * 0.25), b1 = Math.round(nb * 0.75);
+      let bestW = 0, bestC = 0.5, run = 0;
+      for (let b = b0; b <= b1 + 1; b++) { if (b <= b1 && sm[b] <= thr) run++; else { if (run > bestW) { bestW = run; bestC = (b - run / 2) / nb; } run = 0; } }
+      return { w: bestW / nb, at: bestC };
+    };
+    const gapIn = (key, A0, A1) => { const r = gapBand(Q, key, A0, A1), cut = A0 + r.at * (A1 - A0); let a = 0; for (const q of Q) if (q[key] < cut) a++; return { ...r, bal: Math.min(a, Q.length - a) / Q.length }; };
+    const gx = gapIn('x', X0, X1), gy = gapIn('y', Y0, Y1);
+    // ③ 뒤집힘: 줄 단위로 묶어 이웃 줄과 왼쪽/오른쪽 끝 정렬 비교
+    const byY = Q.slice().sort((a, b) => a.y - b.y), lines = [];
+    for (const q of byY) { let L = null; for (let k = lines.length - 1; k >= 0 && k >= lines.length - 30; k--) { const l = lines[k]; if (Math.abs(l.y - q.y) < hm * 0.5 && q.x - q.w / 2 < l.x1 + hm * 1.6 && q.x + q.w / 2 > l.x0 - hm * 1.6) { L = l; break; } } if (L) { L.x0 = Math.min(L.x0, q.x - q.w / 2); L.x1 = Math.max(L.x1, q.x + q.w / 2); L.n++; } else lines.push({ y: q.y, x0: q.x - q.w / 2, x1: q.x + q.w / 2, n: 1 }); }
+    const LN = lines.filter(l => l.n >= 4 && l.x1 - l.x0 > hm * 6); let la = 0, ra = 0;
+    for (const l of LN) {
+      let nb = null; for (const m of LN) if (m.y > l.y + hm * 0.6 && m.y < l.y + hm * 3 && Math.min(l.x1, m.x1) - Math.max(l.x0, m.x0) > 0.5 * Math.min(l.x1 - l.x0, m.x1 - m.x0) && (!nb || m.y < nb.y)) nb = m;
+      if (!nb) continue; const tol = hm * 0.6, lo = Math.abs(l.x0 - nb.x0) < tol, ro = Math.abs(l.x1 - nb.x1) < tol;
+      if (lo && !ro) la++; if (ro && !lo) ra++;
+    }
+    // 판단: 가운데 가로 빈 띠가 넓으면(스프링·위로 넘기는 책) 위아래 / 글자 영역이 가로로 넓으면 좌우 펼침면 / 아니면 한 장
+    const aspect = (X1 - X0) / Math.max(1, Y1 - Y0);
+    let layout = 'single';
+    // 종이 여러 장이 서로 다른 각도로 놓여 있으면(스테이플러로 묶은 인쇄물을 넘긴 상태 등) 장마다 따로
+    const angDiff = (a, b) => { let d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+    const multi = clusters.length >= 2 && clusters.some(c => clusters.some(d => angDiff(c.angle, d.angle) >= 5));
+    if (multi) layout = 'single';
+    else if (gy.w >= 0.06 && gy.bal >= 0.25 && gy.at > 0.3 && gy.at < 0.7 && gy.w > gx.w) layout = 'TB';
+    else if (aspect >= 1.12 && gx.bal >= 0.2) layout = 'LR';
+    return { angle: ang, layout, gx, gy, la, ra, aspect: +aspect.toFixed(2), hm: hm / sc, n: P.length, multi, clusters, box: { x0: X0 / sc, x1: X1 / sc, y0: Y0 / sc, y1: Y1 / sc } };
+  });
+}
+// rotateMat과 같은 변환으로 점 하나를 옮김
+function rotPt(x, y, deg, W0, H0) {
+  const r = deg * Math.PI / 180, a = Math.cos(r), b = Math.sin(r), W = Math.round(W0 * Math.abs(a) + H0 * Math.abs(b)), H = Math.round(W0 * Math.abs(b) + H0 * Math.abs(a)), cx = W0 / 2, cy = H0 / 2;
+  return { x: a * x + b * y + (1 - a) * cx - b * cy + (W - W0) / 2, y: -b * x + a * y + b * cx + (1 - a) * cy + (H - H0) / 2 };
+}
+// 이미지를 deg만큼 반시계로 돌림(잘리지 않게 캔버스 확장)
+function rotateMat(src, deg) {
+  const r = deg * Math.PI / 180, c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  const W = Math.round(src.cols * c + src.rows * s), H = Math.round(src.cols * s + src.rows * c);
+  const M = cv.getRotationMatrix2D(new cv.Point(src.cols / 2, src.rows / 2), deg, 1);
+  M.doublePtr(0, 2)[0] += (W - src.cols) / 2; M.doublePtr(1, 2)[0] += (H - src.rows) / 2;
+  const out = new cv.Mat(); cv.warpAffine(src, out, M, new cv.Size(W, H), cv.INTER_CUBIC, cv.BORDER_REPLICATE); M.delete(); return out;
 }
 
 /* =====================================================================
@@ -954,11 +1093,27 @@ function enhancePage(page, mode, pmask, opt = {}) {
       // 지울 후보 = 종이 마스크 밖 + 실제로 어두운 곳(책상·그림자·옆 책). 그중 화면 테두리와 '이어진' 덩어리만 지움
       // → 페이지 끝에 붙은 쪽번호·글자는 아래 흰 여백 때문에 테두리와 이어지지 않아 보존됨
       let pm2 = 0; { const bd = bg.data; const hh = new Uint32Array(256); for (let i = 0; i < bd.length; i += 11) hh[bd[i]]++; let c = 0, n = 0; for (const v of hh) n += v; for (let v = 0; v < 256; v++) { c += hh[v]; if (c >= n * 0.6) { pm2 = v; break; } } }
-      const W = pmask.cols, H = pmask.rows, pd = pmask.data, bd = bg.data, gd = gray.data;
+      const W = pmask.cols, H = pmask.rows; let pd = pmask.data, bd = bg.data, gd = gray.data;
+      // 밝은 종이 위의 '글자 크기' 획 보호(손가락·책 옆면 바로 옆의 쪽번호 등) — 주변보다 뚜렷이 어두운 가는 획만(매끈한 엄지 안쪽은 제외)
+      const prot = t(cv.Mat.zeros(H, W, cv.CV_8UC1)), pr = prot.data;
+      { const lm = t(new cv.Mat()); cv.GaussianBlur(gray, lm, new cv.Size(0, 0), 3 * SC);
+        const ink = t(cv.Mat.zeros(H, W, cv.CV_8UC1)), id2 = ink.data, ld2 = lm.data; gd = gray.data; bd = bg.data; for (let i = 0; i < id2.length; i++) if (gd[i] < bd[i] * 0.85 && gd[i] < ld2[i] * 0.93 && bd[i] >= pm2 * 0.7) id2[i] = 255;
+        const il = t(new cv.Mat()), ist = t(new cv.Mat()), ic = t(new cv.Mat()), nI = cv.connectedComponentsWithStats(ink, il, ist, ic, 8, cv.CV_32S), IL = il.data32S, IS = ist.data32S;
+        gd = gray.data; const keep = new Uint8Array(nI); for (let k = 1; k < nI; k++) { const x = IS[k * 5], y = IS[k * 5 + 1], w = IS[k * 5 + 2], h = IS[k * 5 + 3]; keep[k] = h <= H * 0.035 && w <= W * 0.12 && x > 0 && y > 0 && x + w < W && y + h < H ? 1 : 0;
+          if (keep[k]) {   // 둘레가 대부분 밝은 종이일 때만(책 옆면·그림자 띠 안의 얼룩은 보호하지 않음)
+            const m = Math.max(4, h), xa = Math.max(0, x - m), xb = Math.min(W - 1, x + w + m), ya2 = Math.max(0, y - m), yb2 = Math.min(H - 1, y + h + m); let br = 0, tot = 0;
+            for (let yy = ya2; yy <= yb2; yy += 2) for (let xx = xa; xx <= xb; xx += 2) { if (xx >= x && xx < x + w && yy >= y && yy < y + h) continue; tot++; if (gd[yy * W + xx] >= pm2 * 0.8) br++; }
+            if (tot && br / tot < 0.4) keep[k] = 0;
+          } }
+        { const pw = prot.data; for (let i = 0; i < IL.length; i++) if (keep[IL[i]]) pw[i] = 255; }
+        cv.dilate(prot, prot, t(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3 * SC | 1, 3 * SC | 1)))); }
       const cand = t(cv.Mat.zeros(H, W, cv.CV_8UC1)), cd = cand.data;
+      // OpenCV가 메모리를 늘리면 예전에 받아 둔 .data 보기가 끊기므로 쓰기 직전에 다시 받음
+      pd = pmask.data; bd = bg.data; gd = gray.data; let pr2 = prot.data;
       const rd = dn.data;   // 채도: 책 옆면(색 띠)·책상 무늬 같은 '종이 아닌 색'
       for (let i = 0; i < cd.length; i++) {
         const r = rd[i * 3], g = rd[i * 3 + 1], b2 = rd[i * 3 + 2], sat = Math.max(r, g, b2) - Math.min(r, g, b2);
+        if (pr2[i]) continue;
         if ((!pd[i] && (bd[i] < pm2 * 0.8 || gd[i] < pm2 * 0.7 || sat > 25 || Math.abs(gd[i] - pm2) > 30 || (opt.padMask && opt.padMask(i)))) || gd[i] < pm2 * 0.5 || bd[i] < pm2 * 0.72) cd[i] = 255;   // 종이 밖에서 종이색과 다른 것(엄지·책 옆면 등)   // 조명 지도 자체가 어두운 곳(책상·옆 책)은 마스크와 무관하게 후보
       }
       const lab = t(new cv.Mat()); const nL = cv.connectedComponents(cand, lab, 8, cv.CV_32S);
@@ -966,13 +1121,14 @@ function enhancePage(page, mode, pmask, opt = {}) {
       for (let x = 0; x < W; x++) { touch[L[x]] = 1; touch[L[(H - 1) * W + x]] = 1; }
       for (let y = 0; y < H; y++) { touch[L[y * W]] = 1; touch[L[y * W + W - 1]] = 1; }
       touch[0] = 0;
-      const fillM = t(cv.Mat.zeros(H, W, cv.CV_8UC1)), fd = fillM.data;
-      for (let i = 0; i < L.length; i++) if (cd[i] && touch[L[i]]) fd[i] = 255;
+      const fillM = t(cv.Mat.zeros(H, W, cv.CV_8UC1)); { const fd0 = fillM.data, cd0 = cand.data, L0 = lab.data32S; for (let i = 0; i < L0.length; i++) if (cd0[i] && touch[L0[i]]) fd0[i] = 255; }
       const kd = t(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(9 * SC | 1, 9 * SC | 1))); cv.dilate(fillM, fillM, kd);
+      { const fd1 = fillM.data, pr3 = prot.data; for (let i = 0; i < fd1.length; i++) if (pr3[i]) fd1[i] = 0; }
+      if (window.__dbgFill) { const c1 = document.createElement('canvas'), c2 = document.createElement('canvas'); cv.imshow(c1, fillM); cv.imshow(c2, prot); (window.__fillDbg = window.__fillDbg || []).push([c1.toDataURL('image/png'), c2.toDataURL('image/png')]); }
       let paper = [255, 255, 255];
       if (mode === 'color') {   // 원본 컬러: 종이 영역의 밝은 쪽(상위 30%) 색으로 채움 — 글자 때문에 어두워지지 않게
         const od = out3.data, hs = [[], [], []];
-        for (let i = 0; i < pd.length; i += 13) if (pd[i]) for (let c = 0; c < 3; c++) hs[c].push(od[i * 3 + c]);
+        pd = pmask.data; for (let i = 0; i < pd.length; i += 13) if (pd[i]) for (let c = 0; c < 3; c++) hs[c].push(od[i * 3 + c]);
         paper = hs.map(a2 => { a2.sort((x, y) => x - y); return a2.length ? a2[Math.floor(a2.length * 0.7)] : 240; });
       }
       out3.setTo(new cv.Scalar(paper[0], paper[1], paper[2]), fillM);
@@ -1040,10 +1196,12 @@ function textPageQuad(det, sp, side) {
     let P = rp.map(p => ({ x: cx + (p.x - cx) * 1.09, y: cy + (p.y - cy) * 1.11 }));   // 쪽번호·머리말까지 포함되게 여유
     P.sort((a, b) => a.y - b.y); const t2 = P.slice(0, 2).sort((a, b) => a.x - b.x), b2 = P.slice(2).sort((a, b) => a.x - b.x);
     let [TL, TR] = t2, [BL, BR] = b2;
-    // 안쪽(책등 쪽) 모서리는 책등을 넘지 않게
-    if (side === 'L') { TR = { x: Math.min(TR.x, sp.at(TR.y)), y: TR.y }; BR = { x: Math.min(BR.x, sp.at(BR.y)), y: BR.y }; }
-    else { TL = { x: Math.max(TL.x, sp.at(TL.y)), y: TL.y }; BL = { x: Math.max(BL.x, sp.at(BL.y)), y: BL.y }; }
-    return [TL, TR, BR, BL].map(p => ({ x: clamp(p.x, 0, W - 1) / det.s, y: clamp(p.y, 0, H - 1) / det.s }));
+    // 안쪽(책등 쪽) 모서리는 책등에서 조금(쪽 너비의 6%) 넘어선 곳까지 → 나중에 trimGutter가 빈 여백에서 자름
+    const pw = Math.hypot(TR.x - TL.x, TR.y - TL.y), ov = pw * 0.06;
+    if (side === 'L') { TR = { x: sp.at(TR.y) + ov, y: TR.y }; BR = { x: sp.at(BR.y) + ov, y: BR.y }; }
+    else { TL = { x: sp.at(TL.y) - ov, y: TL.y }; BL = { x: sp.at(BL.y) - ov, y: BL.y }; }
+    const pw2 = Math.abs((TR.x + BR.x) - (TL.x + BL.x)) / 2 || pw, nom = side === 'L' ? 1 - ov / pw2 : ov / pw2;
+    const Q = [TL, TR, BR, BL].map(p => ({ x: clamp(p.x, 0, W - 1) / det.s, y: clamp(p.y, 0, H - 1) / det.s })); Q.nom = nom; return Q;
   });
 }
 function warpQuad(src, q) {
@@ -1067,8 +1225,29 @@ function geometryPages(canvas, opt = {}) {
   return withMats(t => {
     let src = t(cv.imread(canvas));
     const lim = 4000; if (Math.max(src.cols, src.rows) > lim) { const s = lim / Math.max(src.cols, src.rows); const r = t(new cv.Mat()); cv.resize(src, r, new cv.Size(Math.round(src.cols * s), Math.round(src.rows * s)), 0, 0, cv.INTER_AREA); src = r; }
+    // ── 스캔 대상 판별·방향 맞추기: 글줄이 수평이 되게 돌리고, 위아래 펼침면은 90° 눕혀 '좌우'처럼 처리 ──
+    const want = opt.layout || (S.target && S.target !== 'auto' ? S.target : null);
+    const LA = analyzeLayout(src);
+    let layout = want || (LA ? LA.layout : 'LR');
+    if (!want && LA) {
+      if (layout === 'single' && LA.aspect > 0.85 && !LA.multi) layout = 'LR';      // 애매하면 지금까지처럼 책으로
+    }
+    const ownLayout = layout;
+    if (!want && LA) {
+      if (opt.layoutHint && opt.layoutHint !== layout) layout = opt.layoutHint;   // 영상 전체의 다수결
+    }
+    let rot = LA ? LA.angle : 0, textFlip = false;
+    const big = Math.abs(rot) >= 15 || layout !== 'LR';   // 거의 똑바른 책은 예전 방식(사다리꼴 모양으로 뒤집힘 판단) 그대로
+    if (!big) rot = 0;
+    else if (LA) {
+      const ev = (LA.la - LA.ra) + (opt.textVote || 0);
+      textFlip = opt.textFlip != null ? opt.textFlip : ev <= -3;
+      if (textFlip) rot += 180;
+    }
+    if (layout === 'TB') rot += 90;
+    if (Math.abs(rot) >= 0.5) src = t(rotateMat(src, rot));
     let det = detectBook(src, 1000), flipped = false;
-    if (det && S.autoOrient !== false) {
+    if (det && S.autoOrient !== false && !big) {
       let ud = det.textBased ? null : upsideDown(det);
       if (ud === null && opt.orientHint != null && !det.textBased) ud = opt.orientHint;
       if (opt.forceFlip != null) ud = opt.forceFlip;
@@ -1094,10 +1273,37 @@ function geometryPages(canvas, opt = {}) {
       cv.line(o, new cv.Point(pa.x, pa.y), new cv.Point(pb.x, pb.y), new cv.Scalar(255, 60, 60, 255), 3);
       spread = document.createElement('canvas'); cv.imshow(spread, o); }
     const sides = {};
-    for (const side of ['L', 'R']) {
+    // 한 장씩: 글자 덩어리(종이)마다 자기 기울기로 바로 세워 잘라냄. 각도가 같은 덩어리끼리는 한 장으로 합침
+    const sheets = [];
+    if (layout === 'single') {
+      const L2 = analyzeLayout(src), cl = L2 && L2.clusters.length ? L2.clusters : null;
+      const ad = (a, b) => { let d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+      const grp = [];
+      if (cl) for (const c of cl.sort((a, b) => b.n - a.n)) { const g = grp.find(g => ad(g.angle, c.angle) < 5); if (g) { g.pts.push(...c.pts); } else grp.push({ angle: c.angle, pts: c.pts.slice() }); }
+      for (const g of grp) {
+        let a = g.angle; if (Math.abs(a) > 45) a = a > 0 ? a - 90 : a + 90;   // 표의 세로줄을 글줄로 착각한 경우
+        if (Math.abs(a) < 0.5) a = 0;
+        const P2 = g.pts.map(p => ({ ...rotPt(p.x, p.y, a, src.cols, src.rows), w: p.w, h: p.h })), xs = P2.map(p => p.x).sort((u, v) => u - v), ys = P2.map(p => p.y).sort((u, v) => u - v);
+        const q = (A, f) => A[Math.round(f * (A.length - 1))], b = { x0: q(xs, 0.005), x1: q(xs, 0.995), y0: q(ys, 0.005), y1: q(ys, 0.995) };
+        sheets.push({ a, b, cx: g.pts.reduce((s2, p) => s2 + p.x, 0) / g.pts.length, cy: g.pts.reduce((s2, p) => s2 + p.y, 0) / g.pts.length });
+      }
+      if (!sheets.length) sheets.push({ a: 0, b: { x0: src.cols * 0.05, x1: src.cols * 0.95, y0: src.rows * 0.05, y1: src.rows * 0.95 }, cx: 0, cy: 0 });
+      // 읽는 순서: 왼쪽 → 오른쪽 (세로로 쌓였으면 위 → 아래)
+      const spanX = Math.max(...sheets.map(s2 => s2.cx)) - Math.min(...sheets.map(s2 => s2.cx)), spanY = Math.max(...sheets.map(s2 => s2.cy)) - Math.min(...sheets.map(s2 => s2.cy));
+      sheets.sort((u, v) => spanX >= spanY ? u.cx - v.cx : u.cy - v.cy);
+    }
+    const sideList = layout === 'single' ? sheets.map((_, i) => 'S' + (i + 1)) : ['L', 'R'];
+    for (const side of sideList) {
       let F1 = null;
-      if (tsp) { const q = textPageQuad(det, tsp, side); if (q) F1 = warpQuad(src, q); }
-      if (!F1) F1 = flattenPage(src, det, R, E, sp, side);
+      if (layout === 'single') {
+        const sh = sheets[+side.slice(1) - 1], rs = sh.a ? rotateMat(src, sh.a) : src, b = sh.b;
+        const mx = (b.x1 - b.x0) * 0.05, my = (b.y1 - b.y0) * 0.04, B = { x0: Math.max(0, b.x0 - mx), x1: Math.min(rs.cols - 1, b.x1 + mx), y0: Math.max(0, b.y0 - my), y1: Math.min(rs.rows - 1, b.y1 + my) };
+        F1 = warpQuad(rs, [{ x: B.x0, y: B.y0 }, { x: B.x1, y: B.y0 }, { x: B.x1, y: B.y1 }, { x: B.x0, y: B.y1 }]);
+        if (rs !== src) { F1.crop = new cv.Rect(0, 0, src.cols, src.rows); rs.delete(); }
+      }
+      else if (tsp) { const q = textPageQuad(det, tsp, side); if (q) { F1 = warpQuad(src, q); F1.nom = q.nom; F1 = trimGutter(F1, side); } }
+      if (!F1) F1 = trimGutter(flattenPage(src, det, R, E, sp, side), side);
+      if (layout === 'TB') { const a = new cv.Mat(), b = new cv.Mat(); cv.rotate(F1.img, a, cv.ROTATE_90_CLOCKWISE); cv.rotate(F1.mask, b, cv.ROTATE_90_CLOCKWISE); F1.img.delete(); F1.mask.delete(); F1.img = a; F1.mask = b; }
       t(F1.img); t(F1.mask);
       const pT = Math.round(F1.img.rows * 0.03), pL = Math.round(F1.img.cols * 0.02);
       const img0 = new cv.Mat(), pm0 = new cv.Mat();
@@ -1117,10 +1323,10 @@ function geometryPages(canvas, opt = {}) {
       }
       // 비교용: 원본에서 이 쪽이 차지하던 영역
       const oc = document.createElement('canvas');
-      { const roi = src.roi(F1.crop); const o2 = new cv.Mat(); const sc = Math.min(1, 1800 / Math.max(roi.cols, roi.rows)); cv.resize(roi, o2, new cv.Size(Math.round(roi.cols * sc), Math.round(roi.rows * sc)), 0, 0, cv.INTER_AREA); cv.imshow(oc, o2); roi.delete(); o2.delete(); }
+      { const roi = src.roi(F1.crop); const o2 = new cv.Mat(); const sc = Math.min(1, 1800 / Math.max(roi.cols, roi.rows)); cv.resize(roi, o2, new cv.Size(Math.round(roi.cols * sc), Math.round(roi.rows * sc)), 0, 0, cv.INTER_AREA); if (layout === 'TB') cv.rotate(o2, o2, cv.ROTATE_90_CLOCKWISE); cv.imshow(oc, o2); roi.delete(); o2.delete(); }
       sides[side] = { img, mask: pm, pT, pL, model, orig: oc };
     }
-    return { sides, flipped, found, textBased: !!det.textBased, spread, corners: det.corners };
+    return { sides, flipped, found, textBased: !!det.textBased, spread, corners: det.corners, layout, rawLayout: LA ? ownLayout : null, textFlip, rot: +rot.toFixed(1), textEv: LA ? LA.la - LA.ra : 0 };
   });
 }
 function freeGeo(G) { if (!G) return; for (const k in G.sides) { G.sides[k].img.delete(); G.sides[k].mask.delete(); } }
@@ -1130,10 +1336,12 @@ function processSpread(canvas, opt = {}) {
   const t0 = performance.now();
   const G = geometryPages(canvas, { ...opt, keepSpread: true });
   const altG = [];   // 필요할 때만 다른 프레임 계산 (같은 방향으로)
-  const getAlt = i => { if (altG[i] === undefined) { try { altG[i] = geometryPages(opt.alts[i], { forceFlip: G.flipped, dewarp: true }); } catch (e) { altG[i] = null; } } return altG[i]; };
+  const getAlt = i => { if (altG[i] === undefined) { try { altG[i] = geometryPages(opt.alts[i], { forceFlip: G.flipped, dewarp: true, layout: G.layout, textFlip: G.textFlip }); } catch (e) { altG[i] = null; } } return altG[i]; };
   const pages = []; const mode = opt.mode || S.mode;
+  const LBL = { L: G.layout === 'TB' ? '위쪽' : '왼쪽', R: G.layout === 'TB' ? '아래쪽' : '오른쪽' }; const nS = Object.keys(G.sides).length;
+  for (const k of Object.keys(G.sides)) if (k[0] === 'S') LBL[k] = nS > 1 ? `한 장 (${k.slice(1)}/${nS})` : '한 장';
   try {
-    for (const side of ['L', 'R']) {
+    for (const side of Object.keys(G.sides)) {
       const P = G.sides[side]; let img = P.img; const pm = P.mask;
       const info = { slantPx: P.model && P.model.ok && P.model.cx ? +P.model.cx.maxPx.toFixed(1) : 0, curvature: P.model ? (P.model.ok ? P.model.level : '측정 불가(' + P.model.reason + ')') : '꺼짐', curvPx: P.model && P.model.ok ? +P.model.maxPx.toFixed(1) : 0, lines: P.model ? P.model.lines : 0, fingers: 0, restoredFrames: 0, restoredPct: 0, inpainted: 0, unrecoverable: [] };
       const flat = document.createElement('canvas'); cv.imshow(flat, img);
@@ -1145,7 +1353,7 @@ function processSpread(canvas, opt = {}) {
         // ① 다른 프레임에서 같은 페이지를 정합해 손가락 아래를 가져옴
         for (let i = 0; i < (opt.alts || []).length && cv.countNonZero(fm) > 0; i++) {
           const AG = getAlt(i); if (!AG) continue;
-          const A = AG.sides[side], reg = registerPage(img, A.img); if (!reg) continue;
+          const A = AG.sides[side]; if (!A) continue; const reg = registerPage(img, A.img); if (!reg) continue;
           withMats(t => {
             const wimg = t(new cv.Mat()), valid = t(new cv.Mat()), ones = t(new cv.Mat(A.img.rows, A.img.cols, cv.CV_8UC1, new cv.Scalar(255)));
             cv.warpPerspective(A.img, wimg, reg.H, new cv.Size(img.cols, img.rows), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(0, 0, 0, 0));
@@ -1200,11 +1408,11 @@ function processSpread(canvas, opt = {}) {
       const enh = enhancePage(eImg, mode, opt.noMask ? null : eMask, { padMask: inPad, scale: UP, sharp: opt.sharp });
       if (UP > 1) { eImg.delete(); if (eMask && eMask !== pm) eMask.delete(); }
       const c = document.createElement('canvas'); cv.imshow(c, enh);
-      pages.push({ side, canvas: c, orig: P.orig, flat, fixed, w: enh.cols, h: enh.rows, hands: info.fingers, info });
+      pages.push({ side, label: LBL[side], canvas: c, orig: P.orig, flat, fixed, w: enh.cols, h: enh.rows, hands: info.fingers, info });
       enh.delete(); if (P.inpaintedImg) P.inpaintedImg.delete();
     }
   } finally { freeGeo(G); altG.forEach(freeGeo); }
-  return { pages, spread: G.spread, ms: performance.now() - t0, flipped: G.flipped, found: G.found, textBased: G.textBased, corners: G.corners };
+  return { pages, spread: G.spread, ms: performance.now() - t0, flipped: G.flipped, found: G.found, textBased: G.textBased, corners: G.corners, layout: G.layout, rawLayout: G.rawLayout, textFlip: G.textFlip, rot: G.rot, textEv: G.textEv };
 }
 
 /* =====================================================================
@@ -1502,7 +1710,7 @@ async function addSpread(res, meta = {}) {
     const blob = await toBlob(p.canvas);
     const orig = p.orig ? await toBlob(p.orig, 0.85) : null;
     const flat = p.flat ? await toBlob(p.flat, 0.85) : null, fixed = p.fixed ? await toBlob(p.fixed, 0.85) : null;
-    made.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), side: p.side, blob, url: URL.createObjectURL(blob), orig, origUrl: orig ? URL.createObjectURL(orig) : null,
+    made.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), side: p.side, label: p.label, blob, url: URL.createObjectURL(blob), orig, origUrl: orig ? URL.createObjectURL(orig) : null,
       stages: { spread: spreadBlob, flat, fixed, frame: frameBlob }, info: p.info || null, t: meta.t ?? null, w: p.w, h: p.h, spread });
   }
   if (app.retake) {                                         // 재촬영: 같은 쪽(왼/오) 이미지로 교체
@@ -1543,9 +1751,9 @@ function openReview() {
 }
 function renderGrid() {
   $('revTitle').textContent = `스캔한 페이지 ${app.pages.length}쪽`;
-  $('grid').innerHTML = app.pages.length ? app.pages.map((p, i) => `<figure class="${p.side}" data-i="${i}"><img src="${p.url}" alt="${pageNo(i)}쪽" loading="lazy"><figcaption>${pageNo(i)}쪽</figcaption></figure>`).join('')
+  $('grid').innerHTML = app.pages.length ? app.pages.map((p, i) => `<figure class="${p.side}" data-i="${i}"><img src="${p.url}" alt="${pageNo(i)}쪽" loading="lazy"><figcaption>${pageNo(i)}쪽${p.pno != null ? ` <small style="opacity:.7">(읽은 번호 ${p.pno})</small>` : ''}</figcaption></figure>`).join('')
     : '<div class="empty">아직 스캔한 페이지가 없어요</div>';
-  for (const b of ['btnPdf', 'btnZip', 'btnClear']) $(b).disabled = !app.pages.length;
+  for (const b of ['btnPdf', 'btnZip', 'btnClear', 'btnPno']) $(b).disabled = !app.pages.length;
 }
 // 단계별 비교: 최종 → 펼침면(책등 표시) → 원본 영역 → 곡면 보정 후 → 손가락 처리 후
 let showOrig = 0, stageUrl = null;
@@ -1560,7 +1768,7 @@ function updViewer() {
   if (key === 'orig') src = p.origUrl; else if (key !== 'final') src = stageUrl = URL.createObjectURL(p.stages[key]);
   $('vImg').src = src;
   const inf = p.info ? ` · 곡률 ${p.info.curvature}${p.info.fingers ? ` · 손가락 ${p.info.fingers}곳(다른 프레임 복원 ${p.info.restoredPct}%, 여백 메움 ${p.info.inpainted}, 복원 불가 ${p.info.unrecoverable.length})` : ''}` : '';
-  $('vTitle').textContent = `${pageNo(vIdx)}쪽 · ${p.side === 'L' ? '왼쪽' : '오른쪽'}${p.t != null ? ' · 영상 ' + p.t.toFixed(2) + '초' : ''} · ${label}${inf}`;
+  $('vTitle').textContent = `${pageNo(vIdx)}쪽 · ${p.label || (p.side === 'L' ? '왼쪽' : '오른쪽')}${p.t != null ? ' · 영상 ' + p.t.toFixed(2) + '초' : ''} · ${label}${inf}`;
   $('vCmp').textContent = avail.length > 1 ? `단계 보기 (${showOrig % avail.length + 1}/${avail.length})` : '단계 없음'; $('vCmp').disabled = avail.length < 2;
 }
 function move(d) {
@@ -1604,7 +1812,7 @@ async function makeZip() {
     if (p.stages && p.stages.flat) z.file(`4_stages/page_${n}_a_flattened.jpg`, p.stages.flat);
     if (p.stages && p.stages.fixed) z.file(`4_stages/page_${n}_b_fingers.jpg`, p.stages.fixed);
   });
-  if (app.report) z.file('report.txt', app.report);
+  if (app.report || app.pnoReport) z.file('report.txt', (app.report || '') + (app.pnoReport ? '\n\n' + app.pnoReport : ''));
   try { const pdf = await buildPdf(); if (pdf) z.file('book.pdf', pdf); } catch (e) {}
   $('prog').textContent = 'ZIP 만드는 중…';
   const blob = await z.generateAsync({ type: 'blob' }, m => $('prog').textContent = `ZIP 만드는 중… ${m.percent.toFixed(0)}%`);
@@ -1612,6 +1820,93 @@ async function makeZip() {
 }
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
 function stamp() { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`; }
+
+
+/* =====================================================================
+   12-3. 쪽번호 확인 — 각 쪽 아래(없으면 위) 가장자리의 숫자를 읽어 빠진 쪽·겹친 쪽을 찾음
+   숫자 인식: Tesseract.js(영어 모델, 숫자만 허용) — 처음 쓸 때 한 번 내려받음(약 5MB)
+   ===================================================================== */
+const TZ = { js: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', worker: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js', core: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1', lang: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int' };
+const PageNo = {
+  w: null, loading: null,
+  init() {
+    if (this.w) return Promise.resolve(this.w);
+    if (!this.loading) this.loading = (async () => {
+      if (!window.Tesseract) await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = TZ.js; sc.onload = res; sc.onerror = () => rej(new Error('숫자 인식 도구를 불러오지 못했어요(인터넷 연결 확인)')); document.head.appendChild(sc); });
+      const w = await Tesseract.createWorker('eng', 1, { workerPath: TZ.worker, corePath: TZ.core, langPath: TZ.lang, gzip: true });
+      await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '11' });
+      this.w = w; return w;
+    })().catch(e => { this.loading = null; throw e; });
+    return this.loading;
+  },
+  // 한 쪽 이미지에서 쪽번호 읽기: 아래(없으면 위) 가장자리 띠를 2배로 키워 글자 전체를 읽은 뒤, 숫자만으로 된 낱말을 고름
+  //  (숫자만 허용하면 '22 1. 화법'이 '2218'처럼 붙어 버려서 일반 글자로 읽고 숫자 낱말을 골라냄)
+  async read(blob) {
+    const w = await this.init(), bmp = await createImageBitmap(blob);
+    await w.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '11' });
+    const tryStrip = async (top, frac) => {
+      const h = Math.round(bmp.height * frac), k = Math.min(2, 4096 / bmp.width);
+      const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(h * k);
+      const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high'; cx.drawImage(bmp, 0, top ? 0 : bmp.height - h, bmp.width, h, 0, 0, c.width, c.height);
+      const { data } = await w.recognize(c);
+      const cands = [];
+      for (const wd of data.words || []) {
+        const tx = (wd.text || '').trim(); if (!/^\d{1,4}$/.test(tx)) continue;
+        const n = +tx; if (n < 1 || n > 3000 || wd.confidence < 80) continue;
+        const bb = wd.bbox, cxr = (bb.x0 + bb.x1) / 2 / c.width, cyr = (bb.y0 + bb.y1) / 2 / c.height;
+        const edge = top ? 1 - cyr : cyr, pos = Math.max(1 - Math.abs(cxr - 0.5) * 6, Math.abs(cxr - 0.5) * 2);   // 가장자리·바깥 귀퉁이·가운데일수록 쪽번호답다
+        cands.push({ n, conf: wd.confidence, sc: wd.confidence / 100 + edge * 0.6 + pos * 0.4, where: top ? '위' : '아래' });
+      }
+      cands.sort((p, q) => q.sc - p.sc); return cands[0] || null;
+    };
+    let r = await tryStrip(false, 0.16); if (!r) r = await tryStrip(true, 0.12);
+    bmp.close && bmp.close(); return r;
+  }
+};
+// 읽은 번호들로 순서 점검: '스캔 순서 + 일정한 차이'를 따르는 읽음끼리 묶고, 묶음 사이에 차이가 커지면 그만큼 빠진 쪽
+function checkPageNumbers(nums) {
+  const R = nums.map((v, i) => v == null ? null : { i, v, o: v - i }).filter(Boolean), read = R.length, total = nums.length;
+  if (read < Math.max(2, Math.ceil(total * 0.3))) return { read, ok: false, msg: `쪽번호를 ${read}/${total}쪽에서만 읽어서 빠진 쪽을 확신할 수 없어요 (쪽번호가 손에 가려졌거나 너무 작을 수 있어요)` };
+  // 같은 차이(o)가 이어지는 묶음
+  const G = []; for (const r of R) { const g = G[G.length - 1]; if (g && g.o === r.o) g.items.push(r); else G.push({ o: r.o, items: [r] }); }
+  // 혼자 튀는 읽음(앞뒤 묶음과 차이가 다르고 1개뿐)은 잘못 읽은 것으로 보고 제외
+  const odd = [], good = G.filter((g, k) => { const lone = g.items.length === 1 && G.length > 1 && (!G[k - 1] || G[k - 1].o !== g.o) && (!G[k + 1] || G[k + 1].o !== g.o) && ((G[k - 1] && G[k - 1].items.length >= 2) || (G[k + 1] && G[k + 1].items.length >= 2)); if (lone) odd.push(g.items[0]); return !lone; });
+  const merged = []; for (const g of good) { const m = merged[merged.length - 1]; if (m && m.o === g.o) m.items.push(...g.items); else merged.push({ o: g.o, items: g.items.slice() }); }
+  const missing = [], dup = [];
+  for (let k = 1; k < merged.length; k++) {
+    const a = merged[k - 1], b = merged[k], d = b.o - a.o, la = a.items[a.items.length - 1], fb = b.items[0];
+    if (d > 0 && d <= 30) { if (fb.i - la.i === 1) { for (let x = la.v + 1; x < fb.v; x++) missing.push(String(x)); } else missing.push(`${la.v}~${fb.v}쪽 사이 ${d}쪽`); }
+    else if (d < 0 && d >= -30) dup.push(`${fb.v}쪽 근처`);
+  }
+  const f = merged[0], l = merged[merged.length - 1];
+  return { read, ok: true, from: f.items[0].v - f.items[0].i, to: l.items[l.items.length - 1].v + (total - 1 - l.items[l.items.length - 1].i), missing, dup, odd: odd.map(r => ({ at: r.i, v: r.v })) };
+}
+async function runPageCheck() {
+  const P = $('prog'); if (!app.pages.length) return null;
+  try {
+    P.textContent = '쪽번호 읽는 중… (처음 한 번은 숫자 인식 도구를 내려받아요)';
+    await PageNo.init();
+    for (let i = 0; i < app.pages.length; i++) {
+      P.textContent = `쪽번호 읽는 중… ${i + 1}/${app.pages.length}`;
+      try { const r = await PageNo.read(app.pages[i].blob); app.pages[i].pno = r ? r.n : null; app.pages[i].pnoConf = r ? Math.round(r.conf) : null; } catch (e) { app.pages[i].pno = null; }
+    }
+    const res = checkPageNumbers(app.pages.map(p => p.pno));
+    let msg;
+    if (!res.ok) msg = res.msg;
+    else {
+      const parts = [`${res.read}/${app.pages.length}쪽에서 쪽번호를 읽음 (${res.from}~${res.to}쪽 흐름)`];
+      const ms = res.missing.map(x => /^\d+$/.test(x) ? x + '쪽' : x);
+      parts.push(ms.length ? `빠진 쪽: ${ms.join(', ')} — 이 쪽들만 다시 찍어 주세요` : '빠진 쪽 없음');
+      if (res.dup.length) parts.push(`두 번 찍힌 곳: ${res.dup.join(', ')}`);
+      if (res.odd.length) parts.push(`번호가 흐름과 안 맞는 곳 ${res.odd.length}군데(잘못 읽었을 수 있음)`);
+      msg = parts.join(' · ');
+    }
+    app.pnoReport = '쪽번호 확인: ' + msg + '\n' + app.pages.map((p, i) => `  ${pageNo(i)}번째 이미지(${p.label || p.side}) → 읽은 번호 ${p.pno ?? '못 읽음'}${p.pnoConf != null ? ' (확신도 ' + p.pnoConf + ')' : ''}`).join('\n');
+    P.textContent = msg; renderGrid();
+    if (res.ok && res.missing.length) toast('빠진 쪽이 있어요: ' + res.missing.map(x => /^\d+$/.test(x) ? x + '쪽' : x).join(', '), 5000);
+    return res;
+  } catch (e) { P.textContent = '쪽번호 확인 실패: ' + errMsg(e); return null; }
+}
 
 /* =====================================================================
    12-2. 동영상 일괄 스캔: 영상 전체 분석 → 안정된 펼침면 선택 → 보정 → 보고서
@@ -1665,6 +1960,7 @@ function makeMeter(v) {
         if (det) {
           book = true; thumb = bookThumb(gray, det);
           const wb = tt(rgba.clone()); applyGains(wb, det.gains); const sk = tt(skinMask(wb));
+          if (det.mask.rows !== sk.rows || det.mask.cols !== sk.cols) { const r = new cv.Mat(); cv.resize(det.mask, r, new cv.Size(sk.cols, sk.rows), 0, 0, cv.INTER_NEAREST); det.mask.delete(); det.mask = r; }
           const inB = tt(new cv.Mat()); cv.bitwise_and(sk, det.mask, inB); hand = cv.countNonZero(inB) / Math.max(1, cv.countNonZero(det.mask));
           det.mask.delete();
         }
@@ -1702,6 +1998,7 @@ async function runVideoScan(file) {
     } else ScanState.set({ ...sig, until: 0, stats, log: [] });
     const meter = makeMeter(v);
     let cur = null, pend = null, gapPeak = 0, orientHint = null, lastSampleT = -1;
+    const votes = { layout: {}, text: 0 }; let peakM = 0, peakF = 0;
     const score = s2 => s2.sharp / Math.max(1, app._maxSharp || s2.sharp) - 3 * s2.hand;
     // 후보 프레임: 구간마다 점수 상위 몇 장만 원본 해상도로 복사해 둠
     const offerCand = (run, s2) => {
@@ -1719,11 +2016,16 @@ async function runVideoScan(file) {
       P.textContent = `펼침면 ${stats.spreads} 보정 중… (영상 ${best.t.toFixed(2)}초) · 지금까지 ${app.pages.length - before}쪽`;
       await new Promise(r => setTimeout(r, 20));
       try {
-        const res = processSpread(best.canvas, { alts: alts.map(a => a.canvas), orientHint });
+        // 스캔 대상 모양·글자 뒤집힘은 영상 전체에서 다수결(한 장면의 판단이 흔들려도 일관되게)
+        const lv = Object.entries(votes.layout).sort((a, b) => b[1] - a[1]), tot = lv.reduce((a, b) => a + b[1], 0);
+        const layoutHint = tot >= 2 && lv[0][1] > tot / 2 ? lv[0][0] : null;
+        const res = processSpread(best.canvas, { alts: alts.map(a => a.canvas), orientHint, layoutHint, textVote: votes.text });
         orientHint = res.flipped;
+        if (res.rawLayout) votes.layout[res.rawLayout] = (votes.layout[res.rawLayout] || 0) + 1;
+        votes.text = clamp(votes.text + (res.textEv || 0), -20, 20);
         await addSpread(res, { t: best.t, frame: best.canvas });
-        log.push({ i: stats.spreads, t: best.t, range: [sp.a, sp.b], sharp: Math.round(best.s.sharp), hand: +(best.s.hand * 100).toFixed(1), alts: alts.map(a => +a.t.toFixed(2)), found: res.found, flipped: res.flipped, gap: sp.gapPeak, d: sp.d, pages: res.pages.map(p => ({ side: p.side, w: p.w, h: p.h, ...p.info })) });
-      } catch (e) { console.error(e); stats.fail++; log.push({ i: stats.spreads, t: best.t, error: e.message }); }
+        log.push({ i: stats.spreads, t: best.t, range: [sp.a, sp.b], sharp: Math.round(best.s.sharp), hand: +(best.s.hand * 100).toFixed(1), alts: alts.map(a => +a.t.toFixed(2)), found: res.found, flipped: res.flipped, gap: sp.gapPeak, d: sp.d, layout: res.layout, rawLayout: res.rawLayout, rot: res.rot, pages: res.pages.map(p => ({ side: p.side, label: p.label, w: p.w, h: p.h, ...p.info })) });
+      } catch (e) { console.error(errMsg(e), e && e.stack); stats.fail++; log.push({ i: stats.spreads, t: best.t, error: errMsg(e) }); }
       sp.cands.forEach(c => c.canvas = null);
       ScanState.set({ ...sig, until: sp.b, stats, log });
       renderGrid();
@@ -1747,8 +2049,11 @@ async function runVideoScan(file) {
       gapPeak = 0;
     };
     const onSample = async t => {
-      const s2 = meter.measure(t); stats.samples++;
-      const stable = s2.book && s2.motion < VS.still && s2.flow < VS.flow;
+      const s2 = meter.measure(t); stats.samples++; (app.samples = app.samples || []).push({ t: +t.toFixed(2), m: +s2.motion.toFixed(4), f: +s2.flow.toFixed(2), b: s2.book, h: +s2.hand.toFixed(3), sh: Math.round(s2.sharp) });
+      // 손에 들고 찍은 영상은 늘 조금씩 흔들림 → '멈춤' 기준을 최근 움직임(넘길 때의 큰 움직임)에 맞춰 조절
+      peakM = Math.max(peakM * 0.97, s2.motion); peakF = Math.max(peakF * 0.97, s2.flow);
+      const stillT = VS.still, flowT = VS.flow;   // 고정해서 찍는 영상 기준(흔들리는 영상용 완화는 쓰지 않음)
+      const stable = s2.book && s2.motion < stillT && s2.flow < flowT;
       if (stable) { if (!cur) cur = { a: t, b: t, cands: [] }; cur.b = t; offerCand(cur, s2); }
       else { gapPeak = Math.max(gapPeak, s2.motion); if (cur) await closeRun(); }
       P.textContent = `영상 분석 중… ${Math.round(t / dur * 100)}% · 찾은 펼침면 ${stats.spreads + (pend ? 1 : 0)}개 · ${app.pages.length - before}쪽 완료`;
@@ -1801,14 +2106,15 @@ async function runVideoScan(file) {
     L.push('');
     for (const r of log) {
       if (r.error) { L.push(`[펼침면 ${r.i}] ${r.t.toFixed(2)}초  실패: ${r.error}`); continue; }
-      L.push(`[펼침면 ${r.i}] 선택 ${r.t.toFixed(2)}초 (안정 구간 ${r.range[0].toFixed(2)}~${r.range[1].toFixed(2)}초)  선명도 ${r.sharp}  손 비율 ${r.hand}%  예비 프레임 ${r.alts.join(', ') || '없음'}  책 인식 ${r.found ? '성공' : '실패(화면 전체 사용)'}${r.flipped ? '  180° 회전' : ''}  직전 펼침면과 차이 d=${r.d ?? '-'} 사이 움직임=${r.gap ?? '-'}`);
-      for (const p of r.pages) L.push(`   - ${p.side === 'L' ? '왼쪽' : '오른쪽'} ${p.w}x${p.h}  곡률 ${p.curvature}(${p.curvPx}px, 글줄 ${p.lines})  손가락 ${p.fingers}곳  다른 프레임 복원 ${p.restoredPct}%  여백 메움 ${p.inpainted}  복원 불가 ${p.unrecoverable.length}${p.unrecoverable.length ? ' ' + JSON.stringify(p.unrecoverable) : ''}`);
+      L.push(`[${r.layout === 'single' ? '장면' : '펼침면'} ${r.i}] 모양 ${({ LR: '좌우 펼침면', TB: '위아래 펼침면', single: '한 장' })[r.layout] || '-'}${r.rot ? ' 회전 ' + r.rot + '°' : ''}  선택 ${r.t.toFixed(2)}초 (안정 구간 ${r.range[0].toFixed(2)}~${r.range[1].toFixed(2)}초)  선명도 ${r.sharp}  손 비율 ${r.hand}%  예비 프레임 ${r.alts.join(', ') || '없음'}  책 인식 ${r.found ? '성공' : '실패(화면 전체 사용)'}${r.flipped ? '  180° 회전' : ''}  직전 펼침면과 차이 d=${r.d ?? '-'} 사이 움직임=${r.gap ?? '-'}`);
+      for (const p of r.pages) L.push(`   - ${p.label || (p.side === 'L' ? '왼쪽' : '오른쪽')} ${p.w}x${p.h}  곡률 ${p.curvature}(${p.curvPx}px, 글줄 ${p.lines})  손가락 ${p.fingers}곳  다른 프레임 복원 ${p.restoredPct}%  여백 메움 ${p.inpainted}  복원 불가 ${p.unrecoverable.length}${p.unrecoverable.length ? ' ' + JSON.stringify(p.unrecoverable) : ''}`);
     }
-    L.push(''); L.push('구현하지 않은 것: 쪽번호 OCR 검증, 딥러닝 디워핑(DewarpNet 등), 손가락 마스크 수동 편집');
+    L.push(''); L.push('구현하지 않은 것: 딥러닝 디워핑(DewarpNet 등), 손가락 마스크 수동 편집 (쪽번호 확인은 아래에 따로 기록)');
     app.report = L.join('\n'); app.videoLog = log;
     P.textContent = `완료: 펼침면 ${stats.spreads}개 → ${made}쪽 (실패 ${stats.fail}) · ${((performance.now() - t0) / 1000).toFixed(0)}초 · 보고서는 'ZIP 저장'에 들어 있어요`;
     ScanState.clear();
-  } catch (e) { console.error(e); P.textContent = '영상 처리 실패: ' + e.message + ' · 같은 영상을 다시 고르면 이어서 처리해요'; app.report = '실패: ' + e.message; }
+    renderGrid(); const doneMsg = P.textContent; await runPageCheck(); P.textContent = doneMsg + ' · ' + P.textContent;
+  } catch (e) { console.error(errMsg(e), e && e.stack); P.textContent = '영상 처리 실패: ' + errMsg(e) + ' · 같은 영상을 다시 고르면 이어서 처리해요'; app.report = '실패: ' + errMsg(e); }
   finally { Wake.off(); try { v.pause(); URL.revokeObjectURL(v.src); v.remove(); } catch (e) {} app._resumeVideo = null; }
   renderGrid();
 }
@@ -1845,10 +2151,12 @@ $('sheet').onclick = e => { if (e.target.id === 'sheet') $('sheet').classList.re
 function syncSheet() {
   for (const b of $('segStable').children) b.setAttribute('aria-pressed', +b.dataset.v === S.stableMs);
   for (const b of $('segMode').children) b.setAttribute('aria-pressed', b.dataset.v === S.mode);
+  for (const b of $('segTarget').children) b.setAttribute('aria-pressed', b.dataset.v === (S.target || 'auto'));
   $('chkHand').checked = S.hand; $('chkOrient').checked = S.autoOrient !== false; $('chkPhoto').checked = S.photo; $('chkSound').checked = S.sound;
 }
 $('segStable').onclick = e => { const v = e.target.dataset.v; if (v) { S.stableMs = +v; saveSettings(); syncSheet(); } };
 $('segMode').onclick = e => { const v = e.target.dataset.v; if (v) { S.mode = v; saveSettings(); syncSheet(); } };
+$('segTarget').onclick = e => { const v = e.target.dataset.v; if (v) { S.target = v; saveSettings(); syncSheet(); } };
 $('chkHand').onchange = e => { S.hand = e.target.checked; saveSettings(); };
 $('chkOrient').onchange = e => { S.autoOrient = e.target.checked; saveSettings(); };
 $('chkPhoto').onchange = e => { S.photo = e.target.checked; saveSettings(); };
@@ -1877,6 +2185,7 @@ $('vRetake').onclick = () => {
 };
 $('btnPdf').onclick = () => makePdf().catch(e => toast('PDF 오류: ' + e.message));
 $('btnZip').onclick = () => makeZip().catch(e => toast('ZIP 오류: ' + e.message));
+$('btnPno').onclick = async () => { $('btnPno').disabled = true; await runPageCheck(); $('btnPno').disabled = !app.pages.length; };
 $('btnClear').onclick = async () => {
   if (!(await ask('스캔한 페이지를 모두 지울까요?'))) return;
   for (const p of app.pages) URL.revokeObjectURL(p.url); app.pages = []; await DB.clear(); renderGrid();
@@ -1891,7 +2200,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && app
   catch (e) { $('loadMsg').textContent = '엔진을 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요.'; }
   app.ready = true;
 })();
-app.processSpread = processSpread; app.S = S; app.runVideoScan = runVideoScan; app.VS = VS; app.addSpread = addSpread; app.openReview = openReview;
+app.processSpread = processSpread; app.S = S; app.runVideoScan = runVideoScan; app.VS = VS; app.addSpread = addSpread; app.openReview = openReview; app.analyzeLayout = analyzeLayout; app.PageNo = PageNo; app.checkPageNumbers = checkPageNumbers; app.rotateMat = rotateMat;
 }
 </script>
 </body>
