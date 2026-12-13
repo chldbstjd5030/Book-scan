@@ -44,7 +44,7 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:#25272c;bor
 <section id="home" class="screen on">
  <div class="wrap">
   <h1>책 자동 스캔</h1>
-  <p style="margin:0;color:var(--mute);font-size:13px">버전 1213-1440</p>
+  <p style="margin:0;color:var(--mute);font-size:13px">버전 1213-1530</p>
   <p class="sub">책을 펼쳐 비추고 책장만 넘기세요. 넘길 때마다 알아서 찍고, 왼쪽·오른쪽 페이지를 나눠 평평하게 펴 줍니다.</p>
   <div class="hero">
    <svg viewBox="0 0 400 210" aria-hidden="true">
@@ -665,7 +665,7 @@ function textLineModel(page) {
     const lab = t(new cv.Mat()), st = t(new cv.Mat()), ce = t(new cv.Mat());
     const n = cv.connectedComponentsWithStats(bin, lab, st, ce, 8, cv.CV_32S);
     const S2 = st.data32S, L = lab.data32S, X = [], Y = [], Dd = [], Wt = [];
-    let lines = 0;
+    let lines = 0; const LN = [];
     for (let k = 1; k < n; k++) {
       const x0 = S2[k * 5], y0 = S2[k * 5 + 1], w = S2[k * 5 + 2], h = S2[k * 5 + 3], a = S2[k * 5 + 4];
       // 글줄 조건: 충분히 길고, 얇고, 가로로 긴 덩어리 (표 테두리·그림·문단 덩어리 제외)
@@ -679,6 +679,7 @@ function textLineModel(page) {
       if (xs.length < 5) continue;
       const srt = [...ys].sort((p, q) => p - q), ref = srt[srt.length >> 1];
       for (let i = 0; i < xs.length; i++) { X.push(xs[i] / W * 2 - 1); Y.push(ys[i] / H * 2 - 1); Dd.push(ys[i] - ref); Wt.push(1); }
+      LN.push({ x0, x1: x0 + w, yl: ys[0], yr: ys[ys.length - 1], cx: x0 + w / 2 });
       lines++;
     }
     if (lines < 8 || X.length < 150) return { ok: false, lines, reason: '글줄이 부족함' };
@@ -699,7 +700,41 @@ function textLineModel(page) {
     let mx = 0, rms = 0, c2 = 0;
     for (let gy = 0; gy <= 10; gy++) for (let gx = 0; gx <= 10; gx++) { const x = xmin + (xmax - xmin) * gx / 10, y = ymin + (ymax - ymin) * gy / 10; const v = polyRow(x, y).reduce((q, r, i) => q + r * coef[i], 0); mx = Math.max(mx, Math.abs(v)); rms += v * v; c2++; }
     rms = Math.sqrt(rms / c2);
-    return { ok: true, coef, lines, samples: X.length, k: 1 / sc, W: W0, H: H0, box: [xmin, xmax, ymin, ymax], maxPx: mx / sc, rmsPx: rms / sc, level: mx / sc < 2 ? '약함' : mx / sc < 12 ? '보통' : '심함' };
+    // ── 세로 기울기(비스듬함) 보정: 같은 단에 속한 글줄들의 왼쪽 끝·오른쪽 끝은 세로로 한 줄에 맞아야 함 ──
+    // 단(column) 나누기: x마다 글줄이 덮는 개수 → 빈 틈으로 구간 분리
+    let cx = null;
+    {
+      const cov = new Float32Array(W); for (const l of LN) for (let x = l.x0; x < l.x1; x++) cov[x]++;
+      let mxc = 0; for (const v of cov) mxc = Math.max(mxc, v);
+      const cols = []; let a = -1;
+      for (let x = 0; x <= W; x++) { const on = x < W && cov[x] > mxc * 0.2; if (on && a < 0) a = x; if (!on && a >= 0) { if (x - a > W * 0.12) cols.push([a, x]); a = -1; } }
+      const SX = [], SY = [], SD = [], SW = [];
+      for (const [ca, cb] of cols) {
+        const ls = LN.filter(l => l.cx >= ca && l.cx < cb && l.x1 - l.x0 > (cb - ca) * 0.5);
+        if (ls.length < 4) continue;
+        const med = arr => { const q = [...arr].sort((p, r) => p - r); return q[q.length >> 1]; };
+        const rl = med(ls.map(l => l.x0)), rr = med(ls.map(l => l.x1)), tol = (cb - ca) * 0.06;
+        for (const l of ls) {
+          if (Math.abs(l.x0 - rl) < tol) { SX.push(l.x0 / W * 2 - 1); SY.push(l.yl / H * 2 - 1); SD.push(l.x0 - rl); SW.push(1); }
+          if (Math.abs(l.x1 - rr) < tol) { SX.push(l.x1 / W * 2 - 1); SY.push(l.yr / H * 2 - 1); SD.push(l.x1 - rr); SW.push(1); }
+        }
+      }
+      if (SX.length >= 16) {
+        const TX = []; for (let i = 0; i <= 2; i++) for (let j = 0; j <= 2; j++) TX.push([i, j]);
+        const row = (x, y) => TX.map(([i, j]) => x ** i * y ** j); let c = null;
+        for (let it = 0; it < 4; it++) {
+          const m = TX.length, A = Array.from({ length: m }, () => Array(m).fill(0)), b = Array(m).fill(0);
+          for (let q = 0; q < SX.length; q++) { const r = row(SX[q], SY[q]); for (let i = 0; i < m; i++) { b[i] += SW[q] * r[i] * SD[q]; for (let j = 0; j < m; j++) A[i][j] += SW[q] * r[i] * r[j]; } }
+          for (let i = 0; i < m; i++) A[i][i] += 1e-3 * SX.length;
+          c = solveLinear(A, b); if (!c) break;
+          const res = SX.map((x, q) => SD[q] - row(x, SY[q]).reduce((u, v, i) => u + v * c[i], 0));
+          const mad = res.map(Math.abs).sort((p, r) => p - r)[res.length >> 1] || 0.5;
+          for (let q = 0; q < SX.length; q++) SW[q] = 1 / (1 + (res[q] / (2.5 * mad + 0.3)) ** 2);
+        }
+        if (c) { let mxx = 0; for (let gy = -1; gy <= 1; gy += 0.2) for (let gx = -1; gx <= 1; gx += 0.2) mxx = Math.max(mxx, Math.abs(row(gx, gy).reduce((u, v, i) => u + v * c[i], 0))); cx = { coef: c, terms: TX, maxPx: mxx / sc, samples: SX.length, cols: cols.length }; }
+      }
+    }
+    return { ok: true, coef, cx, lines, samples: X.length, k: 1 / sc, W: W0, H: H0, box: [xmin, xmax, ymin, ymax], maxPx: mx / sc, rmsPx: rms / sc, level: mx / sc < 2 ? '약함' : mx / sc < 12 ? '보통' : '심함' };
   });
 }
 function applyLineModel(img, mask, M) {
@@ -708,19 +743,22 @@ function applyLineModel(img, mask, M) {
     const Xd = mx.data32F, Yd = my.data32F, [x0, x1, y0, y1] = M.box, c = M.coef;
     // 다항식은 표본 범위 밖에서 튈 수 있으므로 범위 안으로 좌표를 묶어서 평가(여백은 가장자리 값 유지)
     const Dm = (xn, yn) => { const x = clamp(xn, x0, x1), y = clamp(yn, y0, y1); let v = 0; for (let i = 0; i < POLY_T.length; i++) v += c[i] * x ** POLY_T[i][0] * y ** POLY_T[i][1]; return v * M.k; };
+    const Dx = M.cx && M.cx.maxPx >= 1.5 ? (xn, yn) => { const x = clamp(xn, -1, 1), y = clamp(yn, y0, y1); let v = 0; for (let i = 0; i < M.cx.terms.length; i++) v += M.cx.coef[i] * x ** M.cx.terms[i][0] * y ** M.cx.terms[i][1]; return clamp(v * M.k, -W * 0.04, W * 0.04); } : null;
     // 계산량 절약: 16px 격자에서 계산 후 보간
-    const step = 16, gw = Math.ceil(W / step) + 1, gh = Math.ceil(H / step) + 1, G = new Float32Array(gw * gh);
+    const step = 16, gw = Math.ceil(W / step) + 1, gh = Math.ceil(H / step) + 1, G = new Float32Array(gw * gh), GX = new Float32Array(gw * gh);
     for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
       const x = gx * step, y = gy * step, xn = x / W * 2 - 1;
       let d = Dm(xn, y / H * 2 - 1); d = Dm(xn, (y + d) / H * 2 - 1);   // 고정점 1회: 출력 y → 원본 y
       G[gy * gw + gx] = d;
+      if (Dx) { let e = Dx(xn, y / H * 2 - 1); e = Dx((x + e) / W * 2 - 1, y / H * 2 - 1); GX[gy * gw + gx] = e; }
     }
     for (let y = 0; y < H; y++) {
       const fy = y / step, iy = Math.min(gh - 2, fy | 0), wy = fy - iy;
       for (let x = 0; x < W; x++) {
         const fx = x / step, ix = Math.min(gw - 2, fx | 0), wx = fx - ix, o = iy * gw + ix;
         const d = (G[o] * (1 - wx) + G[o + 1] * wx) * (1 - wy) + (G[o + gw] * (1 - wx) + G[o + gw + 1] * wx) * wy;
-        Xd[y * W + x] = x; Yd[y * W + x] = y + d;
+        const e = (GX[o] * (1 - wx) + GX[o + 1] * wx) * (1 - wy) + (GX[o + gw] * (1 - wx) + GX[o + gw + 1] * wx) * wy;
+        Xd[y * W + x] = x + e; Yd[y * W + x] = y + d;
       }
     }
     const o = new cv.Mat(), om = new cv.Mat();
@@ -1069,10 +1107,10 @@ function geometryPages(canvas, opt = {}) {
         // 곡률이 심하면 한 번 더(남은 휨을 다시 측정해 보정)
         for (let it = 0; it < 2; it++) {
           const m2 = textLineModel(img); if (it === 0) model = m2;
-          if (!(m2.ok && m2.maxPx >= 2)) break;
+          if (!(m2.ok && (m2.maxPx >= 2 || (m2.cx && m2.cx.maxPx >= 1.5)))) break;
           const r2 = applyLineModel(img, pm, m2); img.delete(); pm.delete(); img = r2.img; pm = r2.mask;
           if (it === 1) model.pass2 = +m2.maxPx.toFixed(1);
-          if (m2.maxPx < 12) break;
+          if (m2.maxPx < 12 && !(m2.cx && m2.cx.maxPx >= 6)) break;
         }
       }
       // 비교용: 원본에서 이 쪽이 차지하던 영역
@@ -1095,7 +1133,7 @@ function processSpread(canvas, opt = {}) {
   try {
     for (const side of ['L', 'R']) {
       const P = G.sides[side]; let img = P.img; const pm = P.mask;
-      const info = { curvature: P.model ? (P.model.ok ? P.model.level : '측정 불가(' + P.model.reason + ')') : '꺼짐', curvPx: P.model && P.model.ok ? +P.model.maxPx.toFixed(1) : 0, lines: P.model ? P.model.lines : 0, fingers: 0, restoredFrames: 0, restoredPct: 0, inpainted: 0, unrecoverable: [] };
+      const info = { slantPx: P.model && P.model.ok && P.model.cx ? +P.model.cx.maxPx.toFixed(1) : 0, curvature: P.model ? (P.model.ok ? P.model.level : '측정 불가(' + P.model.reason + ')') : '꺼짐', curvPx: P.model && P.model.ok ? +P.model.maxPx.toFixed(1) : 0, lines: P.model ? P.model.lines : 0, fingers: 0, restoredFrames: 0, restoredPct: 0, inpainted: 0, unrecoverable: [] };
       const flat = document.createElement('canvas'); cv.imshow(flat, img);
       // ── 손가락 ──
       let fm = S.hand ? detectFingers(img, pm) : null;
@@ -1572,130 +1610,195 @@ function stamp() { const d = new Date(), z = n => String(n).padStart(2, '0'); re
    ③ 이웃 구간이 같은 펼침면이면 하나로 합침(중복 제거) — 합쳐진 다른 시점은 손가락 복원용 예비 프레임
    ④ 선택한 시점을 원본 해상도로 다시 디코딩해 보정 파이프라인에 넣음
    ===================================================================== */
-const VS = { fps: 8, still: 0.012, flow: 0.45, minRun: 0.35, same: 0.13, sameLoose: 0.35, turnMotion: 0.08 };
+const VS = { fps: 8, still: 0.012, flow: 0.45, minRun: 0.35, same: 0.13, sameLoose: 0.35, turnMotion: 0.08, maxRate: 4, keep: 4, copyMax: 3000 };
 function seekTo(v, t) { return new Promise(res => { let done = false; const h = () => { if (done) return; done = true; v.removeEventListener('seeked', h); res(); }; v.addEventListener('seeked', h); v.currentTime = t; setTimeout(h, 4000); }); }
-async function analyzeVideo(file, prog) {
-  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(file);
-  await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('이 영상 형식을 브라우저가 열 수 없어요')); setTimeout(res, 8000); });
-  const dur = v.duration, vw = v.videoWidth, vh = v.videoHeight;
-  if (!vw || !isFinite(dur)) throw new Error('영상 정보를 읽지 못했어요');
-  const sw = 320, sh = Math.round(vh * sw / vw), cs = document.createElement('canvas'); cs.width = sw; cs.height = sh;
-  const cx = cs.getContext('2d', { willReadFrequently: true });
-  const cw = Math.min(960, vw), ch = Math.min(540, vh), cc = document.createElement('canvas'); cc.width = cw; cc.height = ch;
-  const ccx = cc.getContext('2d', { willReadFrequently: true });
-  const samples = []; let prevG = null, prevF = null;
-  const N = Math.floor(dur * VS.fps);
-  for (let i = 0; i <= N; i++) {
-    const t = Math.min(dur - 0.01, i / VS.fps);
-    await seekTo(v, t);
-    if (S.rot) cx.setTransform(-1, 0, 0, -1, sw, sh); cx.drawImage(v, 0, 0, sw, sh); cx.setTransform(1, 0, 0, 1, 0, 0);
-    ccx.drawImage(v, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, cw, ch);
-    const smp = withMats(tt => {
-      const rgba = tt(cv.matFromImageData(cx.getImageData(0, 0, sw, sh)));
-      const gray = tt(new cv.Mat()); cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
-      // 프레임 차이(손떨림 무시용 120px·강한 흐림)
-      const g120 = new cv.Mat(); cv.resize(gray, g120, new cv.Size(120, Math.round(120 * sh / sw)), 0, 0, cv.INTER_AREA); cv.GaussianBlur(g120, g120, new cv.Size(9, 9), 0);
-      let motion = 0; if (prevG) { const d = tt(new cv.Mat()); cv.absdiff(g120, prevG, d); cv.threshold(d, d, 25, 255, cv.THRESH_BINARY); motion = cv.countNonZero(d) / (d.rows * d.cols); prevG.delete(); }
-      prevG = g120;
-      // Optical Flow (Farneback, 160px): 평균 이동량(픽셀/샘플)
-      const f160 = new cv.Mat(); cv.resize(gray, f160, new cv.Size(160, Math.round(160 * sh / sw)), 0, 0, cv.INTER_AREA);
-      let flow = 0; if (prevF) { const fl = tt(new cv.Mat()); cv.calcOpticalFlowFarneback(prevF, f160, fl, 0.5, 3, 13, 3, 5, 1.1, 0); const fd = fl.data32F; let s2 = 0; for (let k = 0; k < fd.length; k += 2) s2 += Math.hypot(fd[k], fd[k + 1]); flow = s2 / (fd.length / 2); prevF.delete(); }
-      prevF = f160;
-      // 선명도
-      const cg = tt(cv.matFromImageData(ccx.getImageData(0, 0, cw, ch))); cv.cvtColor(cg, cg, cv.COLOR_RGBA2GRAY);
-      const lap = tt(new cv.Mat()); cv.Laplacian(cg, lap, cv.CV_64F); const mu = tt(new cv.Mat()), sd = tt(new cv.Mat()); cv.meanStdDev(lap, mu, sd);
-      const sharp = sd.data64F[0] ** 2;
-      // 책 인식·지문·손 가림
-      let thumb = null, hand = 0, book = false;
-      const det = detectBook(rgba, sw);
-      if (det) {
-        book = true; thumb = bookThumb(gray, det);
-        const wb = tt(rgba.clone()); applyGains(wb, det.gains); const sk = tt(skinMask(wb));
-        const inB = tt(new cv.Mat()); cv.bitwise_and(sk, det.mask, inB); hand = cv.countNonZero(inB) / Math.max(1, cv.countNonZero(det.mask));
-        det.mask.delete();
-      }
-      return { t, motion, flow, sharp, thumb, hand, book };
-    });
-    samples.push(smp);
-    if (prog) prog(i / N);
-  }
-  if (prevG) prevG.delete(); if (prevF) prevF.delete();
-  // ② 안정 구간
-  const runs = []; let cur = null;
-  for (const s2 of samples) {
-    const st = s2.book && s2.motion < VS.still && s2.flow < VS.flow;
-    if (st) { if (!cur) cur = { a: s2.t, items: [] }; cur.items.push(s2); cur.b = s2.t; }
-    else { if (cur) runs.push(cur); cur = null; }
-  }
-  if (cur) runs.push(cur);
-  const good = runs.filter(r => r.b - r.a + 1 / VS.fps >= VS.minRun);
-  const maxSharp = Math.max(1, ...samples.map(s2 => s2.sharp));
-  const score = s2 => s2.sharp / maxSharp - 3 * s2.hand;
-  // ③ 같은 펼침면 합치기
-  const spreads = []; let dupRuns = 0;
-  for (const r of good) {
-    const best = r.items.reduce((a, b) => score(b) > score(a) ? b : a);
-    const last = spreads[spreads.length - 1];
-    // 두 구간 사이에 '책장 넘김'만큼 큰 움직임이 없었다면(손만 움직임) 같은 펼침면일 가능성이 큼 → 느슨한 기준으로 비교
-    let gapPeak = 0; if (last) for (const s2 of samples) if (s2.t > last.b && s2.t < r.a) gapPeak = Math.max(gapPeak, s2.motion);
-    const d = last ? thumbDiff(last.best.thumb, best.thumb) : 9;
-    r.gapPeak = gapPeak; r.d = d;
-    if (last && (d < VS.same || (gapPeak < VS.turnMotion && d < VS.sameLoose))) {
-      dupRuns++; last.items.push(...r.items); if (score(best) > score(last.best)) last.best = best; last.b = r.b;
-    } else spreads.push({ a: r.a, b: r.b, best, items: [...r.items] });
-  }
-  // 예비 프레임: 대표 시점과 0.3초 이상 떨어진, 점수 높은 시점 2개
-  for (const sp of spreads) sp.alts = sp.items.filter(x => Math.abs(x.t - sp.best.t) >= 0.3).sort((p, q) => score(q) - score(p)).slice(0, 2);
-  return { v, dur, vw, vh, samples, runs, good, spreads, dupRuns };
+// 화면 꺼짐 방지 (처리하는 동안)
+const Wake = {
+  lock: null, want: false,
+  async on() { this.want = true; try { if ('wakeLock' in navigator && !this.lock) { this.lock = await navigator.wakeLock.request('screen'); this.lock.addEventListener('release', () => { this.lock = null; }); } } catch (e) {} },
+  async off() { this.want = false; try { if (this.lock) await this.lock.release(); } catch (e) {} this.lock = null; }
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Wake.want) Wake.on(); });
+// 이어서 하기용 진행 상태
+const ScanState = {
+  key: 'bookscan.videoState',
+  get() { try { return JSON.parse(localStorage.getItem(this.key) || 'null'); } catch (e) { return null; } },
+  set(v) { try { localStorage.setItem(this.key, JSON.stringify(v)); } catch (e) {} },
+  clear() { try { localStorage.removeItem(this.key); } catch (e) {} }
+};
+
+// 한 시점의 측정(움직임·Optical Flow·선명도·책 인식·지문·손 가림)
+function makeMeter(v) {
+  const vw = v.videoWidth, vh = v.videoHeight, sw = 320, sh = Math.round(vh * sw / vw);
+  const cs = document.createElement('canvas'); cs.width = sw; cs.height = sh; const cx = cs.getContext('2d', { willReadFrequently: true });
+  const cw = Math.min(960, vw), ch = Math.min(540, vh), cc = document.createElement('canvas'); cc.width = cw; cc.height = ch; const ccx = cc.getContext('2d', { willReadFrequently: true });
+  let prevG = null, prevF = null;
+  return {
+    measure(t) {
+      if (S.rot) cx.setTransform(-1, 0, 0, -1, sw, sh); cx.drawImage(v, 0, 0, sw, sh); cx.setTransform(1, 0, 0, 1, 0, 0);
+      ccx.drawImage(v, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, cw, ch);
+      return withMats(tt => {
+        const rgba = tt(cv.matFromImageData(cx.getImageData(0, 0, sw, sh)));
+        const gray = tt(new cv.Mat()); cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+        const g120 = new cv.Mat(); cv.resize(gray, g120, new cv.Size(120, Math.round(120 * sh / sw)), 0, 0, cv.INTER_AREA); cv.GaussianBlur(g120, g120, new cv.Size(9, 9), 0);
+        let motion = 0; if (prevG) { const d = tt(new cv.Mat()); cv.absdiff(g120, prevG, d); cv.threshold(d, d, 25, 255, cv.THRESH_BINARY); motion = cv.countNonZero(d) / (d.rows * d.cols); prevG.delete(); }
+        prevG = g120;
+        const f160 = new cv.Mat(); cv.resize(gray, f160, new cv.Size(160, Math.round(160 * sh / sw)), 0, 0, cv.INTER_AREA);
+        let flow = 0; if (prevF) { const fl = tt(new cv.Mat()); cv.calcOpticalFlowFarneback(prevF, f160, fl, 0.5, 3, 13, 3, 5, 1.1, 0); const fd = fl.data32F; let s2 = 0; for (let k = 0; k < fd.length; k += 2) s2 += Math.hypot(fd[k], fd[k + 1]); flow = s2 / (fd.length / 2); prevF.delete(); }
+        prevF = f160;
+        const cg = tt(cv.matFromImageData(ccx.getImageData(0, 0, cw, ch))); cv.cvtColor(cg, cg, cv.COLOR_RGBA2GRAY);
+        const lap = tt(new cv.Mat()); cv.Laplacian(cg, lap, cv.CV_64F); const mu = tt(new cv.Mat()), sd = tt(new cv.Mat()); cv.meanStdDev(lap, mu, sd);
+        const sharp = sd.data64F[0] ** 2;
+        let thumb = null, hand = 0, book = false;
+        const det = detectBook(rgba, sw);
+        if (det) {
+          book = true; thumb = bookThumb(gray, det);
+          const wb = tt(rgba.clone()); applyGains(wb, det.gains); const sk = tt(skinMask(wb));
+          const inB = tt(new cv.Mat()); cv.bitwise_and(sk, det.mask, inB); hand = cv.countNonZero(inB) / Math.max(1, cv.countNonZero(det.mask));
+          det.mask.delete();
+        }
+        return { t, motion, flow, sharp, thumb, hand, book };
+      });
+    },
+    free() { if (prevG) prevG.delete(); if (prevF) prevF.delete(); prevG = prevF = null; }
+  };
 }
-async function grabAt(v, t) {
-  await seekTo(v, t);
-  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; drawRot(c, v); return c;
+function copyFrame(v) {   // 지금 화면의 원본 해상도 프레임 복사(긴 변 최대 3000px)
+  const k = Math.min(1, VS.copyMax / Math.max(v.videoWidth, v.videoHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k); drawRot(c, v); return c;
 }
+
+/* 영상 스캔: 재생하면서 측정 → 펼침면이 확정되는 대로 즉시 보정(분석과 보정을 번갈아) */
 async function runVideoScan(file) {
   show('rev'); app.running = false; stopCamera();
   const P = $('prog'), t0 = performance.now(), log = [];
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(file);
+  // 재생 프레임을 받으려면 화면에 붙어 있어야 하는 브라우저가 있어 아주 작게 붙여 둠
+  v.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none'; document.body.appendChild(v);
+  await Wake.on();
+  let stats = { samples: 0, runs: 0, good: 0, dupRuns: 0, spreads: 0, fail: 0, mode: '' };
+  const before = app.pages.length;
   try {
-    P.textContent = '① 영상 전체 분석 중… 0%';
-    const A = await analyzeVideo(file, f => P.textContent = `① 영상 전체 분석 중… ${Math.round(f * 100)}%`);
-    if (!A.spreads.length) { P.textContent = '안정된 펼침면을 찾지 못했어요. 책장을 넘긴 뒤 손을 1초쯤 떼고 찍어 주세요.'; app.report = '실패: 안정 구간 없음'; return; }
-    const before = app.pages.length; let fail = 0, orientHint = null;
-    for (let i = 0; i < A.spreads.length; i++) {
-      const sp = A.spreads[i];
-      P.textContent = `② 펼침면 ${i + 1}/${A.spreads.length} 보정 중… (영상 ${sp.best.t.toFixed(2)}초)`;
-      await new Promise(r => setTimeout(r, 30));
+    await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('이 영상 형식을 브라우저가 열 수 없어요')); setTimeout(res, 10000); });
+    const dur = v.duration, vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw || !isFinite(dur)) throw new Error('영상 정보를 읽지 못했어요');
+    // 이어서 하기: 같은 파일(이름·크기·길이)이면 지난번 끝난 시점부터
+    const sig = { name: file.name, size: file.size, dur: +dur.toFixed(2) };
+    const old = ScanState.get(); let startT = 0;
+    if (old && old.name === sig.name && old.size === sig.size && old.dur === sig.dur && old.until > 0 && old.until < dur - 0.5) {
+      startT = old.until; stats = { ...stats, ...(old.stats || {}) }; log.push(...(old.log || []));
+      toast(`지난번 처리한 곳(${startT.toFixed(1)}초) 다음부터 이어서 할게요`, 3000);
+    } else ScanState.set({ ...sig, until: 0, stats, log: [] });
+    const meter = makeMeter(v);
+    let cur = null, pend = null, gapPeak = 0, orientHint = null, lastSampleT = -1;
+    const score = s2 => s2.sharp / Math.max(1, app._maxSharp || s2.sharp) - 3 * s2.hand;
+    // 후보 프레임: 구간마다 점수 상위 몇 장만 원본 해상도로 복사해 둠
+    const offerCand = (run, s2) => {
+      app._maxSharp = Math.max(app._maxSharp || 0, s2.sharp);
+      const sc = score(s2); run.cands.sort((a, b) => b.sc - a.sc);
+      if (run.cands.length < VS.keep || sc > run.cands[run.cands.length - 1].sc) {
+        run.cands.push({ t: s2.t, sc, s: s2, canvas: copyFrame(v) });
+        run.cands.sort((a, b) => b.sc - a.sc); while (run.cands.length > VS.keep) run.cands.pop().canvas = null;
+      }
+    };
+    const processSpreadRun = async sp => {
+      const best = sp.cands[0]; if (!best) return;
+      const alts = sp.cands.filter(c => Math.abs(c.t - best.t) >= 0.3).slice(0, 2);
+      stats.spreads++;
+      P.textContent = `펼침면 ${stats.spreads} 보정 중… (영상 ${best.t.toFixed(2)}초) · 지금까지 ${app.pages.length - before}쪽`;
+      await new Promise(r => setTimeout(r, 20));
       try {
-        const main = await grabAt(A.v, sp.best.t), alts = [];
-        for (const a of sp.alts) alts.push(await grabAt(A.v, a.t));
-        const res = processSpread(main, { alts, orientHint });
+        const res = processSpread(best.canvas, { alts: alts.map(a => a.canvas), orientHint });
         orientHint = res.flipped;
-        await addSpread(res, { t: sp.best.t, frame: main });
-        log.push({ i: i + 1, t: sp.best.t, range: [sp.a, sp.b], sharp: Math.round(sp.best.sharp), hand: +(sp.best.hand * 100).toFixed(1), alts: sp.alts.map(a => +a.t.toFixed(2)), found: res.found, flipped: res.flipped, pages: res.pages.map(p => ({ side: p.side, w: p.w, h: p.h, ...p.info })) });
-      } catch (e) { console.error(e); fail++; log.push({ i: i + 1, t: sp.best.t, error: e.message }); }
+        await addSpread(res, { t: best.t, frame: best.canvas });
+        log.push({ i: stats.spreads, t: best.t, range: [sp.a, sp.b], sharp: Math.round(best.s.sharp), hand: +(best.s.hand * 100).toFixed(1), alts: alts.map(a => +a.t.toFixed(2)), found: res.found, flipped: res.flipped, gap: sp.gapPeak, d: sp.d, pages: res.pages.map(p => ({ side: p.side, w: p.w, h: p.h, ...p.info })) });
+      } catch (e) { console.error(e); stats.fail++; log.push({ i: stats.spreads, t: best.t, error: e.message }); }
+      sp.cands.forEach(c => c.canvas = null);
+      ScanState.set({ ...sig, until: sp.b, stats, log });
+      renderGrid();
+    };
+    // 안정 구간이 끝났을 때: 직전 펼침면과 같은지 판단 → 다르면 직전 것을 바로 보정
+    const closeRun = async () => {
+      const r = cur; cur = null; if (!r) return;
+      stats.runs++;
+      if (r.b - r.a + 1 / VS.fps < VS.minRun || !r.cands.length) return;
+      stats.good++;
+      const best = r.cands[0];
+      const d = pend ? thumbDiff(pend.cands[0].s.thumb, best.s.thumb) : 9;
+      r.gapPeak = +gapPeak.toFixed(3); r.d = +d.toFixed(3);
+      if (pend && (d < VS.same || (gapPeak < VS.turnMotion && d < VS.sameLoose))) {
+        stats.dupRuns++; pend.b = r.b; pend.cands.push(...r.cands); pend.cands.sort((a, b) => b.sc - a.sc);
+        while (pend.cands.length > VS.keep) pend.cands.pop().canvas = null;
+      } else {
+        if (pend) await processSpreadRun(pend);
+        pend = r;
+      }
+      gapPeak = 0;
+    };
+    const onSample = async t => {
+      const s2 = meter.measure(t); stats.samples++;
+      const stable = s2.book && s2.motion < VS.still && s2.flow < VS.flow;
+      if (stable) { if (!cur) cur = { a: t, b: t, cands: [] }; cur.b = t; offerCand(cur, s2); }
+      else { gapPeak = Math.max(gapPeak, s2.motion); if (cur) await closeRun(); }
+      P.textContent = `영상 분석 중… ${Math.round(t / dur * 100)}% · 찾은 펼침면 ${stats.spreads + (pend ? 1 : 0)}개 · ${app.pages.length - before}쪽 완료`;
+    };
+    // ── 구동: 재생하며 프레임 받기(빠름) / 지원 안 하면 건너뛰기 방식
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+      stats.mode = '재생 분석';
+      let rate = 2, busy = false, next = startT;
+      if (startT > 0) await seekTo(v, startT);
+      await new Promise((done, fail) => {
+        const cb = async (now, meta) => {
+          if (busy) { v.requestVideoFrameCallback(cb); return; }
+          const t = meta.mediaTime;
+          if (t + 1e-3 >= next) {
+            busy = true; v.pause();                          // 측정·보정하는 동안 잠깐 멈춤 → 놓치는 장면 없음
+            try {
+              const gap = lastSampleT < 0 ? 0 : t - lastSampleT;
+              // 측정이 밀리면 속도를 낮추고, 여유 있으면 높임
+              if (gap > 1.6 / VS.fps) rate = Math.max(1, rate - 0.5); else rate = Math.min(VS.maxRate, rate + 0.25);
+              lastSampleT = t; next = t + 1 / VS.fps;
+              await onSample(t);
+            } catch (e) { fail(e); return; }
+            busy = false;
+            if (v.ended || t >= dur - 0.05) { done(); return; }
+            v.playbackRate = rate; v.play().catch(() => {});
+          }
+          v.requestVideoFrameCallback(cb);
+        };
+        v.onended = () => setTimeout(() => { if (!busy) done(); }, 50);
+        v.requestVideoFrameCallback(cb);
+        v.playbackRate = rate; v.play().catch(e => fail(new Error('영상을 재생할 수 없어요: ' + e.message)));
+        // 탭이 가려져 재생이 멈추면 돌아왔을 때 다시 재생
+        app._resumeVideo = () => { if (!busy && !v.ended) v.play().catch(() => {}); };
+      });
+    } else {
+      stats.mode = '건너뛰기 분석';
+      for (let t = startT; t < dur - 0.01; t += 1 / VS.fps) { await seekTo(v, t); await onSample(t); }
     }
+    if (cur) { cur.b = dur; await closeRun(); }
+    if (pend) await processSpreadRun(pend);
+    meter.free();
     const made = app.pages.length - before;
     const L = [];
     L.push('책 스캔 처리 보고서  ' + new Date().toLocaleString());
-    L.push(`영상 길이: ${A.dur.toFixed(2)}초  해상도: ${A.vw}x${A.vh}`);
-    L.push(`분석한 프레임 수: ${A.samples.length} (초당 ${VS.fps}장 측정)  ※ 브라우저는 영상의 전체 프레임 수를 직접 알려 주지 않음`);
-    L.push(`안정 구간: ${A.runs.length}개 중 유효(${VS.minRun}초 이상) ${A.good.length}개`);
-    L.push(`같은 펼침면으로 합친 구간(중복 제거): ${A.dupRuns}개`);
-    L.push(`추출한 펼침면: ${A.spreads.length}개  →  생성 페이지: ${made}쪽  (보정 실패 펼침면 ${fail}개)`);
+    L.push(`영상: ${file.name}  길이 ${dur.toFixed(2)}초  해상도 ${vw}x${vh}  분석 방식 ${stats.mode}${startT > 0 ? `  (${startT.toFixed(1)}초부터 이어서 처리)` : ''}`);
+    L.push(`측정한 프레임 수: ${stats.samples} (영상 시간 기준 초당 ${VS.fps}장)  ※ 브라우저는 영상의 전체 프레임 수를 직접 알려 주지 않음`);
+    L.push(`안정 구간: ${stats.runs}개 중 유효(${VS.minRun}초 이상) ${stats.good}개, 같은 펼침면으로 합친 구간 ${stats.dupRuns}개`);
+    L.push(`추출한 펼침면: ${stats.spreads}개  →  이번에 생성한 페이지: ${made}쪽  (보정 실패 펼침면 ${stats.fail}개)`);
     L.push(`처리 시간: ${((performance.now() - t0) / 1000).toFixed(1)}초`);
     L.push('');
     for (const r of log) {
       if (r.error) { L.push(`[펼침면 ${r.i}] ${r.t.toFixed(2)}초  실패: ${r.error}`); continue; }
-      L.push(`[펼침면 ${r.i}] 선택 ${r.t.toFixed(2)}초 (안정 구간 ${r.range[0].toFixed(2)}~${r.range[1].toFixed(2)}초)  선명도 ${r.sharp}  손 비율 ${r.hand}%  예비 프레임 ${r.alts.join(', ') || '없음'}  책 인식 ${r.found ? '성공' : '실패(화면 전체 사용)'}${r.flipped ? '  180° 회전' : ''}`);
+      L.push(`[펼침면 ${r.i}] 선택 ${r.t.toFixed(2)}초 (안정 구간 ${r.range[0].toFixed(2)}~${r.range[1].toFixed(2)}초)  선명도 ${r.sharp}  손 비율 ${r.hand}%  예비 프레임 ${r.alts.join(', ') || '없음'}  책 인식 ${r.found ? '성공' : '실패(화면 전체 사용)'}${r.flipped ? '  180° 회전' : ''}  직전 펼침면과 차이 d=${r.d ?? '-'} 사이 움직임=${r.gap ?? '-'}`);
       for (const p of r.pages) L.push(`   - ${p.side === 'L' ? '왼쪽' : '오른쪽'} ${p.w}x${p.h}  곡률 ${p.curvature}(${p.curvPx}px, 글줄 ${p.lines})  손가락 ${p.fingers}곳  다른 프레임 복원 ${p.restoredPct}%  여백 메움 ${p.inpainted}  복원 불가 ${p.unrecoverable.length}${p.unrecoverable.length ? ' ' + JSON.stringify(p.unrecoverable) : ''}`);
     }
-    L.push(''); L.push('안정 구간 목록 (시작~끝, 직전 펼침면과의 차이 d, 사이 구간 최대 움직임)');
-    for (const r of A.good) L.push(`   ${r.a.toFixed(2)}~${r.b.toFixed(2)}초  d=${r.d != null && r.d < 9 ? r.d.toFixed(3) : '-'}  사이 움직임=${r.gapPeak != null ? r.gapPeak.toFixed(3) : '-'}`);
     L.push(''); L.push('구현하지 않은 것: 쪽번호 OCR 검증, 딥러닝 디워핑(DewarpNet 등), 손가락 마스크 수동 편집');
-    app.samples = A.samples.map(x => ({ t: x.t, m: +x.motion.toFixed(4), f: +x.flow.toFixed(3), s: Math.round(x.sharp), b: x.book, h: +x.hand.toFixed(3) }));
     app.report = L.join('\n'); app.videoLog = log;
-    P.textContent = `완료: 펼침면 ${A.spreads.length}개 → ${made}쪽 (실패 ${fail}) · 보고서는 'ZIP 저장'에 들어 있어요`;
-    URL.revokeObjectURL(A.v.src);
-  } catch (e) { console.error(e); P.textContent = '영상 처리 실패: ' + e.message; app.report = '실패: ' + e.message; }
+    P.textContent = `완료: 펼침면 ${stats.spreads}개 → ${made}쪽 (실패 ${stats.fail}) · ${((performance.now() - t0) / 1000).toFixed(0)}초 · 보고서는 'ZIP 저장'에 들어 있어요`;
+    ScanState.clear();
+  } catch (e) { console.error(e); P.textContent = '영상 처리 실패: ' + e.message + ' · 같은 영상을 다시 고르면 이어서 처리해요'; app.report = '실패: ' + e.message; }
+  finally { Wake.off(); try { v.pause(); URL.revokeObjectURL(v.src); v.remove(); } catch (e) {} app._resumeVideo = null; }
   renderGrid();
 }
 
@@ -1767,7 +1870,7 @@ $('btnClear').onclick = async () => {
   if (!(await ask('스캔한 페이지를 모두 지울까요?'))) return;
   for (const p of app.pages) URL.revokeObjectURL(p.url); app.pages = []; await DB.clear(); renderGrid();
 };
-document.addEventListener('visibilitychange', () => { if (document.hidden && app.running && !app.fileMode) { app.auto = false; updToggle(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && app.running && !app.fileMode) { app.auto = false; updToggle(); } if (!document.hidden && app._resumeVideo) app._resumeVideo(); });
 
 // 시작
 (async () => {
